@@ -1,17 +1,18 @@
 Window icon: let the port set one.
 
-The D3D12 and null backends register their Win32 window class without an icon, so the title bar and the taskbar show the
-generic one. They now load the executable's first icon resource (id 1), if it has one. The Metal backend calls an
-optional, weakly linked hook (sc2hd_set_app_icon) once the application is a regular (Dock) one, so the port can set the
-Dock icon of a bare executable. Without the resource or the hook nothing changes.
+The D3D12, null and Vulkan (Win32 window, the toolkit's since v0.20.0) backends register their window class without an
+icon, so the title bar and the taskbar show the generic one. They now load the executable's first icon resource (id 1),
+if it has one. The Metal backend calls an optional hook (the function pointer rsx_metal_app_icon_hook, which the port sets
+before the window is created) once the application is a regular (Dock) one, so the port can set the Dock icon of a bare executable. Without the resource or the hook nothing
+changes.
 
 ---
 
 diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
-index bc05a308..68862dc0 100644
+index 90238150..d484ca7d 100644
 --- a/libs/video/rsx_d3d12_backend.c
 +++ b/libs/video/rsx_d3d12_backend.c
-@@ -681,6 +681,8 @@ static HWND create_window(u32 width, u32 height, const char* title)
+@@ -687,6 +687,8 @@ static HWND create_window(u32 width, u32 height, const char* title)
      wc.lpfnWndProc = d3d12_wndproc;
      wc.hInstance = GetModuleHandle(NULL);
      wc.hCursor = LoadCursor(NULL, IDC_ARROW);
@@ -21,22 +22,22 @@ index bc05a308..68862dc0 100644
      RegisterClassExA(&wc);
  
 diff --git a/libs/video/rsx_metal_backend.m b/libs/video/rsx_metal_backend.m
-index 5002edc8..5b423c20 100644
+index 5d25439a..0264f810 100644
 --- a/libs/video/rsx_metal_backend.m
 +++ b/libs/video/rsx_metal_backend.m
-@@ -849,10 +849,14 @@ - (void)quit:(id)sender
+@@ -861,10 +861,14 @@ - (void)quit:(id)sender
  @end
  static RsxQuitTarget* s_quit_target;
  
-+/* Optional hook the port defines: sets the Dock icon. */
-+extern void sc2hd_set_app_icon(void) __attribute__((weak));
++/* Optional hook the port sets before the window is created: it sets the Dock icon. */
++void (*rsx_metal_app_icon_hook)(void) = NULL;
 +
  static int create_window_impl(const char* title)
  {
      [NSApplication sharedApplication];
      [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
-+    if (sc2hd_set_app_icon) sc2hd_set_app_icon();
-     {
++    if (rsx_metal_app_icon_hook) rsx_metal_app_icon_hook();
+     {   /* A plain run loop has no menu bar, so the app menu was empty: a "Quit <title>" item is all it gets. */
          s_quit_target = [RsxQuitTarget new];
          NSMenu* bar = [NSMenu new];
 diff --git a/libs/video/rsx_null_backend.c b/libs/video/rsx_null_backend.c
@@ -52,3 +53,16 @@ index 32e8a959..355cf096 100644
      wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
      wc.lpszClassName = "ps3recomp_null";
      RegisterClassExA(&wc);
+diff --git a/libs/video/rsx_vulkan_backend.c b/libs/video/rsx_vulkan_backend.c
+index 6f325854..ba99e33d 100644
+--- a/libs/video/rsx_vulkan_backend.c
++++ b/libs/video/rsx_vulkan_backend.c
+@@ -1877,6 +1877,8 @@ static void vk_window_open(const char* title)
+     wc.lpfnWndProc = vk_wndproc;
+     wc.hInstance = GetModuleHandleA(NULL);
+     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
++    /* The executable's first icon resource (id 1), if it has one: the port embeds it. */
++    wc.hIcon = wc.hIconSm = LoadIconA(wc.hInstance, MAKEINTRESOURCEA(1));
+     wc.lpszClassName = "ps3recomp_vulkan";
+     RegisterClassExA(&wc);   /* a second init finds the class already registered */
+     RECT wr = { 0, 0, (LONG)s_vk.width, (LONG)s_vk.height };

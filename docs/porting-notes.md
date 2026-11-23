@@ -1,6 +1,6 @@
 # Porting notes
 
-What had to be changed in the [ps3recomp](https://github.com/sp00nznet/ps3recomp) toolkit (pinned at `4e8f3ca8`, v0.18.0)
+What had to be changed in the [ps3recomp](https://github.com/sp00nznet/ps3recomp) toolkit (pinned at `d81c393e`, v0.20.0)
 and added around it to make Soulcalibur II HD Online (PS3, version 01.00 or with update 01.01) run. The changes to the toolkit are `patches/`, applied
 in order to a fresh clone by `scripts/build_host.sh` (one patch per area, each with its own description; see "Patches" below); the port's own code is in `src/`. The toolkit's README lists macOS as
 "runs a recompiled game: no": its boot scaffold had never been booted on macOS before this port.
@@ -27,28 +27,36 @@ overlapped something upstream, upstream's code was kept and the patch reworked o
 v0.18.0 merged #416 (a thread created above its creator's priority runs until it blocks, `PS3_PRIO_START=1`, set by the launcher: the SurMixer
 start-up race, where the opening movie sometimes had no sound; imported as `patches/upstream/01-pr416` until then), #424 (shadow compare is
 `depth FUNC reference`, was `patches/0019`) and #243 (`SPU_PCSAMPLE` read once, was a hunk of `patches/0002`), and with them #446, #482, #485, #499,
-#501, #526 and #547. Nothing is imported at the moment (`patches/upstream/` does not exist; `build_host.sh` copes). Open: #569, #585.
+#501, #526 and #547.
+
+v0.20.0 merged the rest of what this port had sent: #569 (tiles over main memory), #585 (compressed volume textures), #604 (depth snapshot
+released once), #605 (`PS3_DEV_FLASH` with several roots, was in `0001`), #606 (`AUDIO_WAV` / `AUDIO_PEAK` / holes in `AUDIO_RATE` on
+every platform, was in `0003`), #610 and #611 (`ppu_loader.cpp` with MinGW GCC, the optional LGPL ATRAC decoder, were in `0010`), #612 (the
+cellPad keyboard fallback on macOS and with SDL, was `0004`), #613 (Metal Quit item, key events dropped, was in `0007`) and #614 (resizable
+window with a letterboxed picture and `PS3RECOMP_FULLSCREEN` on Metal and Vulkan, was in `0007`, `0013` and `0014`). Nothing is imported at the
+moment (`patches/upstream/` does not exist; `build_host.sh` copes). Open: #718, #757 (not needed by this port).
 
 Upstream work in v0.18.0 that replaced parts of this port's patches, in the same spirit: the Vulkan engine batching (`VK_DRAW_BATCH=1`, #532, #552;
 `main.cpp` turns it on) replaced the batching of `0006`; controller hot-plug (#472) replaced the SDL pad thread of `0004`; Cmd+Q and the window's close
 button reach the guest (`ps3_host_quit`, #544); the offline NetStartDialog answer (#503) is `0001`'s former cellNetCtl hunk; the audio mix thread's
 priority (#514), the vertex program hash memo (#459) and the release of a stale depth snapshot (#502) overlapped `0003` and `0005`.
+In v0.20.0 the toolkit builds its Vulkan backend for Windows itself (#746), in a Win32 window of its own with resizing, F11 / Alt+Enter
+fullscreen and the letterbox: that replaced `0006` (the same backend in an SDL window; SDL is no longer built for Windows) and the rest of
+`0013`. The POSIX mix thread is paced by the toolkit's `audio_pace.h`. v0.20.0 itself did not build for Windows with the Vulkan backend on
+(`rsx_present_thread_now` exists only in the POSIX half of `rsx_present_thread.h`, #746 and #752 merged side by side); `0010` adds the Windows one.
 
 ## Patches
 | Patch | Area |
 |---|---|
-| `0001-ppu-system-hle` | cellSaveData / cellNetCtl fixes, multi-root `PS3_DEV_FLASH` |
+| `0001-ppu-system-hle` | cellSaveData: first boot without a save, saves under `PS3_HDD0_ROOT` |
 | `0002-spurs-and-spu-runtime` | SPURS workloads, SPU wake-ups, taskset generations, LS hooks |
-| `0003-audio` | `AUDIO_PEAK` / `AUDIO_WAV`, the Windows mix paced on the block clock |
-| `0004-input` | cellPad keyboard fallbacks (macOS, SDL) |
+| `0003-audio` | the Windows mix paced on the block clock, a lead in the WASAPI queue, raw mode, soft knee |
 | `0005-gcm-draw-engine` | display lists, supersampled resolve on the GPU, snapshots, vertex program memo |
-| `0006-vulkan-backend` | Vulkan backend on Windows (build: SDL2, glslang) |
-| `0007-metal-backend` | Quit menu item, key events, anisotropic filtering of the old path, resizable window with letterbox |
+| `0007-metal-backend` | `PS3RECOMP_METAL_PRESENT_DUMP` (the presented frame, FXAA included) |
 | `0009-window-icon` | window icon hook |
-| `0010-portability` | module accessors, optional LGPL ATRAC, MinGW GCC (loader) |
+| `0010-portability` | module accessors, MinGW msvcrt (`timespec_get`), Windows build of the present-thread clock |
 | `0011-loading-overlay` | "Loading..." over the black window while the game boots |
-| `0013-resizable-window` | Vulkan window: resizable, maximizable, F11 / Alt+Enter fullscreen, letterboxed frame, survives minimize |
-| `0014-metal-fullscreen` | Metal: `PS3RECOMP_FULLSCREEN=1` (`--fullscreen`, read by Vulkan too) starts in fullscreen, Ctrl+Cmd+F toggles it |
+| `0014-metal-fullscreen` | Metal: Ctrl+Cmd+F toggles fullscreen (`PS3RECOMP_FULLSCREEN=1` is the toolkit's) |
 | `0015-escape-pause` | Esc is the keyboard's START (pause menu) instead of closing the window |
 | `0016-unlock-in-memory` | `SC2HD_UNLOCK` (the launcher's `--unlock`): save flags set in memory only |
 | `0017-gpu-resolve-downscale` | a resolve out of a surface held at sample resolution is a GPU downscale (Metal, Vulkan) |
@@ -78,7 +86,7 @@ What was needed to get here (beyond the SPURS work above):
   stream clock. Decoding is in `src/media/` (see docs/architecture.md). Without the player the boot job waited on the movie forever.
 - `sc2hd_hle.cpp`: `SBCSstoUTF8s` with its real 5-argument signature (it was reading a NULL at 0x1D), `cellSpursLFQueueDetachLv2EventQueue`.
 - `patches/0001`: `CELL_MSGDIALOG_BUTTON_NONE` is -1.
-- `patches/0004`: macOS keyboard fallback for cellPad (arrows, Z=CROSS, X=CIRCLE, A, S, Q, W, 1, 2, Return=START, Tab=SELECT).
+- `patches/0004` (the toolkit's since v0.20.0, #612): macOS keyboard fallback for cellPad (arrows, Z=CROSS, X=CIRCLE, A, S, Q, W, 1, 2, Return=START, Tab=SELECT).
 - `patches/0005`: RSX display lists are copied when walked; the game's 4x supersampled scene is resolved by the NV3089 2:1 tile blits into
   the LDR texture the final pass reads.
 - `patches/0001`: first boot has no save. `cellSaveDataAutoLoad2` used to report that as CELL_OK, so the game decoded an all-zero
@@ -88,7 +96,7 @@ What was needed to get here (beyond the SPURS work above):
 - `patches/0005`: the game double-buffers its display lists assuming the RSX is at most a frame behind, and queues a dozen frames
   while the walker is starting or stuck in present(). A one-off list (it carries the 2D vertex-program matrix) was overwritten
   before the walker reached it in about every second launch and the whole UI stayed black. Lists are now copied when the guest
-  stores `put` (hook in `vm_write32`), up to their RET. `main.cpp` also starts the guest only after the RSX backend is up.
+  stores `put` (in the toolkit's `cellGcm_put_on_store` hook of `vm_write32`), up to their RET. `main.cpp` also starts the guest only after the RSX backend is up.
 - `patches/0005`, `patches/0017`: since toolkit v0.15.0 the engine keeps an antialiased surface at sample resolution (the game's 2560x1440
   supersampled scene), so `rsx_draw_engine_resolve_read` (which expects the host surface at display size) no longer matched it and the
   six 2:1 resolve tiles went through the generic NV3089 copy, which read the whole surface back every frame (fights at 43 frames a
@@ -120,34 +128,34 @@ Audio works (BGM, voices, effects through SDL). The game's audio engine is Sony 
   and are not patched after the copy; the script writes images of them at that address and registers them by their first
   16 bytes (`spu/sc2_overlays.c`). Interpreted, they made the SPU run at a third of real time: the game wrote 4 blocks of
   audio per 12 and the output was gated 33%, i.e. heavily distorted.
-- `patches/0003`: `AUDIO_PEAK=1`, `AUDIO_WAV=<file>`. (The interpreter's double-precision SPU instructions this port first added are in the toolkit since v0.15.0.)
-- `patches/0007`: Metal backend gets a main menu with a "Quit <title>" item; closing the window ends the process (`main.cpp` calls `_exit(0)` when `rsx_backend_pump()` reports the close), Cmd+Q and the item ask the guest to quit (`ps3_host_quit`, toolkit #544).
+- `AUDIO_PEAK=1`, `AUDIO_WAV=<file>` (`patches/0003`, the toolkit's since v0.20.0, #606). (The interpreter's double-precision SPU instructions this port first added are in the toolkit since v0.15.0.)
+- Metal backend gets a main menu with a "Quit <title>" item (the toolkit's since v0.20.0, #613); closing the window ends the process (`main.cpp` calls `_exit(0)` when `rsx_backend_pump()` reports the close), Cmd+Q and the item ask the guest to quit (`ps3_host_quit`, toolkit #544).
 - `patches/0002`: `spu_register_ls_hook`, `SPU_GETLOG=<lo>,<hi>` (log MFC transfers touching an LS range), lr in the "synthesised stop" message. `patches/0001`: see below.
-- `patches/0007`: the Metal window drops key down/up events (the pad polls the keyboard itself), so a keypress no longer plays the system alert sound.
+- The Metal window drops key down/up events (#613) (the pad polls the keyboard itself), so a keypress no longer plays the system alert sound.
 - Image quality on the Metal path. The game renders 1280x720 with no anti-aliasing of its own. Since v0.16.0 the toolkit has FXAA 3.11 and
   contrast-adaptive sharpening in the present (`PS3_AA=fxaa`, `PS3_SHARPEN=0..1`) and anisotropic filtering of mipmapped samplers
   (`PS3_ANISO=2..16`), all off unless set; the launcher sets FXAA and 16x by default (`--no-fxaa`, `--af N`). FXAA also softens the
-  HUD a little, it filters the whole frame. `patches/0007` keeps the old non-engine (vtable) path's anisotropy (`PS3RECOMP_METAL_AF`,
-  default 16). `PS3RECOMP_METAL_HEADLESS=1 PS3RECOMP_METAL_PRESENT_DUMP=<dir>` writes every 120th presented frame (and the unfiltered one as `_raw`).
-- `patches/0007`: the window is resizable without stretching. The drawable follows the window's size in device pixels (a Retina window
+  HUD a little, it filters the whole frame. The old non-engine (vtable) path's anisotropy
+  (`PS3RECOMP_METAL_AF`) was dropped with v0.20.0. `PS3RECOMP_METAL_HEADLESS=1 PS3RECOMP_METAL_PRESENT_DUMP=<dir>` (`patches/0007`) writes every 120th presented frame (and the unfiltered one as `_raw`).
+- The window is resizable without stretching (`patches/0007`, the toolkit's since v0.20.0, #614). The drawable follows the window's size in device pixels (a Retina window
   is now presented 1:1 instead of being upscaled by the compositor), and the display pass fits the 16:9 picture into it and centres
   it, black elsewhere. Rendering itself stays 1280x720: the game's projection and UI are 16:9, so a different aspect would only
   stretch it. `PS3RECOMP_METAL_WINDOW=WxH` / `--window WxH` sets the initial window size. Only the draw-engine path does this.
-- `patches/0001`: Online Mode. `cellNetCtlNetStartDialog*` used to report "connected" even though `cellNetCtlGetState` fails offline, so the
+- Online Mode (was `patches/0001`; the toolkit's since v0.18.0, #503). `cellNetCtlNetStartDialog*` used to report "connected" even though `cellNetCtlGetState` fails offline, so the
   game went on to create NP matching contexts whose callbacks never come and its menu sat on "Communicating. Please wait." for good.
   Offline the dialog now ends with `CELL_NET_CTL_ERROR_DIALOG_CANCELED`, and the game shows its own "You must be signed in to
   PlayStationNetwork to access online features." with Confirm; the menu stays usable. Online Mode itself is unreachable (the check
   happens when it is entered). `PS3_NET_ONLINE=1` restores the old "connected" answers.
-- `patches/0010`: accessor functions for the thread-local state of the PPU trampoline and the SPU context, so a separate module can reach it (see docs/architecture.md). the LGPL ATRAC3plus decoder is optional (`PS3RECOMP_ATRAC_LGPL`), the host is built without it.
-- `patches/0004`: an SDL keyboard fallback for cellPad on Linux and Windows (the same pad mapping).
-- Windows (MinGW): the PPU loader builds with GCC (`patches/0010`; `__thread` instead of `__declspec(thread)`, which GCC ignores, is the toolkit's since v0.16.0); cellAudio never mixes two blocks back to back on WASAPI (`patches/0003`); window icon hook (`patches/0009`).
+- `patches/0010`: accessor functions for the thread-local state of the PPU trampoline and the SPU context, so a separate module can reach it (see docs/architecture.md). The LGPL ATRAC3plus decoder is optional (`PS3RECOMP_ATRAC_LGPL`, the toolkit's since v0.20.0, #611), the host is built without it.
+- An SDL keyboard fallback for cellPad on Linux and Windows (the same pad mapping; the toolkit's since v0.20.0, #612).
+- Windows (MinGW): the PPU loader builds with GCC (the toolkit's since v0.20.0, #610; `__thread` instead of `__declspec(thread)`, which GCC ignores, is the toolkit's since v0.16.0); cellAudio never mixes two blocks back to back on WASAPI (`patches/0003`); window icon hook (`patches/0009`).
 - Windows, what kept the game at a frame a second with broken sound after the intro, and what got it running (measured on an
   Intel Core Ultra 7 258V with Arc 140V graphics):
   - The D3D12 backend keyed its vertex program cache on the microcode store from the start slot to the end of
     everything uploaded, so every upload behind the drawn program missed the cache and ran `D3DCompile` on the FIFO thread.
     The game's audio engine is fed from the same frame loop, which is where the "6 of every 14 blocks" came from. Fixed in the toolkit since v0.16.0 (#361).
   - The host is built with clang (`scripts/mingw-w64.cmake`): GCC's emulated TLS was a tenth of the SPU threads' time.
-  - `patches/0006`: the Vulkan backend on Windows. The D3D12 backend renders the scene into the 2x supersampled target but has
+  - The Vulkan backend on Windows (`patches/0006`; the toolkit's since v0.20.0, #746, in a Win32 window). The D3D12 backend renders the scene into the 2x supersampled target but has
     no resolve for it (the engine's `patches/0005`), so the picture stayed black; Vulkan runs the same draw engine as Metal.
   - `patches/0005`: the engine released the previous depth snapshot on every new one, but the Vulkan backend reuses one
     snapshot per depth target, so the engine freed the texture it had just been handed and the shadow map (and the frame)
@@ -189,8 +197,8 @@ Audio works (BGM, voices, effects through SDL). The game's audio engine is Sony 
     animation advances a step per frame, so that is double speed: on a ProMotion Mac (CAMetalLayer at 120 Hz) menus and
     movies ran at 120 frames a second once the frame thread had become fast enough. The vblank clock is 1000/60 ms (it
     was a flat 16 ms, i.e. 62.5 Hz and everything 4% fast).
-  - Only the Windows build of the Vulkan backend in `0006`, and the WASAPI mix thread in `0003` are
-    Windows-only (the 1 ms frame-loop sleep is not). The rest of `0005` and `0006` change the Vulkan backend, the draw engine and NV3089, which Linux
+  - Only the Windows build of the Vulkan backend (`0006`, the toolkit's since v0.20.0), and the WASAPI mix thread in `0003` are
+    Windows-only (the 1 ms frame-loop sleep is not). The rest of `0005` and `0006` changed the Vulkan backend, the draw engine and NV3089, which Linux
     shares (macOS shares the draw engine and NV3089), and the vblank cap applies everywhere. On Linux they fixed
     the same magenta picture after the intro: the first commit, run in WSLg on llvmpipe, showed only magenta in the attract
     demos at 0-8 frames a second; with the patches the demos draw correctly at about 10 (still the CPU rasteriser).
@@ -206,7 +214,7 @@ Audio works (BGM, voices, effects through SDL). The game's audio engine is Sony 
   `MP3_DUMP=<prefix>` writes the frames and PCM for offline checks.
 - The loader needs the two `.pic` files to exist, with the right sections (it reads the section headers): `launcher/helpers/
   make_firmware_stubs.py` writes same-shaped stand-ins (no Sony code) to `<data>/games/<id>/run/dev_flash_stubs`, and the
-  launcher puts that directory first in `PS3_DEV_FLASH`, now a ':'-separated list (`patches/0001`). The firmware's `.pic` files are not used, and
+  launcher puts that directory first in `PS3_DEV_FLASH`, a ':'-separated list (the toolkit's since v0.20.0, #605). The firmware's `.pic` files are not used, and
   nothing else is read from `/dev_flash`.
 
 Open:

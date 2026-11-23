@@ -1,24 +1,24 @@
 Esc pauses: on the keyboard Esc is START (the game's pause menu), not quit.
 
 - cellPad's keyboard fallback maps Esc to START next to Return, on Windows, macOS and SDL.
-- The Vulkan, D3D12 and null windows no longer close on Esc. The game is left with the window's close button
-  (Alt+F4; Cmd+Q on macOS, whose window never quit on Esc).
+- The Vulkan (Win32 and SDL), D3D12 and null windows no longer close on Esc. The game is left with the window's close
+  button (Alt+F4; Cmd+Q on macOS, whose window never quit on Esc).
 
 ---
 
 diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
-index 436a8bc9..e43ec76b 100644
+index ab241cfa..0b07b951 100644
 --- a/libs/input/cellPad.c
 +++ b/libs/input/cellPad.c
-@@ -231,6 +231,7 @@ static int pad_key_down(int key) { return (GetAsyncKeyState(key) & 0x8000) != 0;
+@@ -237,6 +237,7 @@ static int pad_key_down(int key) { return (GetAsyncKeyState(key) & 0x8000) != 0;
  #define PADKEY_2 '2'
  #define PADKEY_RETURN VK_RETURN
  #define PADKEY_TAB VK_TAB
 +#define PADKEY_ESCAPE VK_ESCAPE
- #elif defined(__APPLE__)
+ #elif defined(__APPLE__) && !defined(PS3RECOMP_PAD_KEYBOARD_SDL)
  /* macOS: virtual key codes (Carbon HIToolbox/Events.h kVK_*), polled with CGEventSourceKeyState,
   * which needs no event tap and no window. "Focused" is NSApplication.isActive of this process,
-@@ -267,6 +268,7 @@ static int pad_key_down(int key)
+@@ -273,6 +274,7 @@ static int pad_key_down(int key)
  #define PADKEY_2 19
  #define PADKEY_RETURN 36
  #define PADKEY_TAB 48
@@ -26,15 +26,15 @@ index 436a8bc9..e43ec76b 100644
  #elif PAD_BACKEND_SDL2
  /* Everywhere else the keyboard is SDL's: scancodes are physical keys, like the macOS codes above. The state is kept
   * current by whoever pumps SDL's events (the window of the RSX backend); without a video subsystem nothing is ever
-@@ -293,6 +295,7 @@ static int pad_key_down(int key)
+@@ -299,6 +301,7 @@ static int pad_key_down(int key)
  #define PADKEY_2 SDL_SCANCODE_2
  #define PADKEY_RETURN SDL_SCANCODE_RETURN
  #define PADKEY_TAB SDL_SCANCODE_TAB
 +#define PADKEY_ESCAPE SDL_SCANCODE_ESCAPE
  #endif
  
- #if defined(_WIN32) || defined(__APPLE__) || PAD_BACKEND_SDL2
-@@ -321,6 +324,7 @@ static void pad_poll_keyboard(void)
+ static void pad_poll_keyboard(void)
+@@ -326,6 +329,7 @@ static void pad_poll_keyboard(void)
          { PADKEY_Q,      CELL_PAD_CTRL_L1 },      { PADKEY_W,     CELL_PAD_CTRL_R1 },
          { PADKEY_1,      CELL_PAD_CTRL_L2 },      { PADKEY_2,     CELL_PAD_CTRL_R2 },
          { PADKEY_RETURN, CELL_PAD_CTRL_START },   { PADKEY_TAB,   CELL_PAD_CTRL_SELECT },
@@ -43,10 +43,10 @@ index 436a8bc9..e43ec76b 100644
  
      u16 btns = 0;
 diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
-index 68862dc0..06fda869 100644
+index d484ca7d..af263a17 100644
 --- a/libs/video/rsx_d3d12_backend.c
 +++ b/libs/video/rsx_d3d12_backend.c
-@@ -664,11 +664,7 @@ static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+@@ -670,11 +670,7 @@ static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
          PostQuitMessage(0);
          return 0;
      case WM_KEYDOWN:
@@ -77,10 +77,19 @@ index 355cf096..c57f009a 100644
  
      return DefWindowProcA(hwnd, msg, wp, lp);
 diff --git a/libs/video/rsx_vulkan_backend.c b/libs/video/rsx_vulkan_backend.c
-index d249a903..22835e26 100644
+index 98113efb..b6ed09a4 100644
 --- a/libs/video/rsx_vulkan_backend.c
 +++ b/libs/video/rsx_vulkan_backend.c
-@@ -4143,7 +4143,6 @@ int rsx_vulkan_backend_pump_messages(void)
+@@ -1855,7 +1855,7 @@ static LRESULT CALLBACK vk_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+         return 0;
+     }
+     case WM_KEYDOWN:
+-        if (wp == VK_ESCAPE) { s_vk.window_closed = 1; return 0; }
++        /* Esc is the pad's START (cellPad), not a way out: the window's close button is. */
+         if (wp == VK_F11 && !(lp & (1 << 30))) { vk_window_set_fullscreen(!s_vk.fullscreen); return 0; }
+         break;
+     case WM_SYSKEYDOWN:   /* Alt+Enter */
+@@ -4970,7 +4970,6 @@ int rsx_vulkan_backend_pump_messages(void)
      SDL_Event e;
      while (SDL_PollEvent(&e)) {
          if (e.type == SDL_QUIT) quit = 1;

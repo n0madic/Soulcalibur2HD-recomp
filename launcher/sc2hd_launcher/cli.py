@@ -184,8 +184,6 @@ def main(argv: list[str] | None = None) -> int:
     # SurMixer thread creates the event queue whose key the game hands to cellAudio right after creating it. Opt-in in
     # the toolkit, always on here.
     env["PS3_PRIO_START"] = "1"
-    if args.af is not None:
-        env["PS3RECOMP_METAL_AF"] = str(args.af)
     if args.window:
         env["PS3RECOMP_METAL_WINDOW"] = args.window
     if args.fullscreen:

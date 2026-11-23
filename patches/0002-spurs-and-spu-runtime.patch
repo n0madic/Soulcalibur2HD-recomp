@@ -12,24 +12,27 @@ SPURS HLE and SPU runtime: workloads, wake-ups, thread images, diagnostics.
   wake on a coherent write to the signal bitset (#423) a task with a queue as its wait object still polls the queue
   every 2 ms. The signalled bit is updated before s_sig_lock is taken, as that wake needs (the lock-line lock never
   nests inside it).
+- v0.20.0: a taskset's workload id is capped at 31 on a CellSpurs2 instance (the toolkit's 32-workload table,
+  wkl_info_off) and 15 otherwise. The parked-task table keeps the toolkit's claim of a slot by compare-and-swap and
+  its round tracking (GCM_REPORT_SPU_HOLD_MS); this patch adds the thread's own slot on top.
 
 ---
 
 diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
-index 82ea66c6..0342869c 100644
+index 1d3c7272..cb9794da 100644
 --- a/libs/spurs/cellSpurs.c
 +++ b/libs/spurs/cellSpurs.c
-@@ -457,6 +457,7 @@ static struct SpursInst {
-     struct SpursPmSlot slots[6];
-     u8 active[16], idle[16];
-     u32 cursor, pass_no;
+@@ -492,6 +492,7 @@ static struct SpursInst {
+      * while the scheduler runs (spurs_request_line_written). */
+     spu_coh_watch request_watch;
+     int request_watched;
 +    u32 next_taskset_wid; /* workload id of the next taskset (SPU side reads it from the taskset) */
  } s_inst[MAX_SPURS_INST];
  static SRWLOCK s_inst_directory_lock = SRWLOCK_INIT;
  
-@@ -528,6 +529,28 @@ static void spurs_api_unlock(struct SpursInst* si)
- 
+@@ -639,6 +640,29 @@ static void spurs_api_unlock(struct SpursInst* si)
  static DWORD WINAPI spurs_kernel_thread(LPVOID p);
+ static int spurs_guest_range_valid(u32 ea, u32 bytes);
  
 +/* Every taskset the HLE creates is a workload of the instance, numbered in creation order.
 + * The SPU side reads the id from the taskset (CSTS_WID) and records it when a task parks on
@@ -40,8 +43,9 @@ index 82ea66c6..0342869c 100644
 +{
 +    struct SpursInst* si = spurs_inst_find(spurs_ea);
 +    u32 wid = si ? si->next_taskset_wid++ : 0;
-+    if (wid >= CELL_SPURS_MAX_WORKLOAD) wid = CELL_SPURS_MAX_WORKLOAD - 1;
-+    vm_write64(spurs_ea + SPURS_WKL_INFO1 + wid * SPURS_WKL_INFO_SZ + 0x08, taskset_ea);
++    const u32 max_wid = si && si->is2 ? SPURS_MAX_WID : CELL_SPURS_MAX_WORKLOAD;
++    if (wid >= max_wid) wid = max_wid - 1;
++    vm_write64(spurs_ea + wkl_info_off(wid) + 0x08, taskset_ea);
 +    vm_write32(spurs_ea + SPURS_WKL_ENABLED,
 +               vm_read32(spurs_ea + SPURS_WKL_ENABLED) | (0x80000000u >> wid));
 +    /* A push on a fresh lock-free queue signals (workload 0, task 0): the queue's waiting-consumer
@@ -53,10 +57,10 @@ index 82ea66c6..0342869c 100644
 +    return wid;
 +}
 +
- static s32 spurs_initialize_common(u32 spurs_ea, u32 nspus, const char* prefix)
+ static s32 spurs_initialize_common(u32 spurs_ea, u32 nspus, const char* prefix,
+                                    u32 inst_size)
  {
-     if (!nspus || nspus > 6) return CELL_SPURS_CORE_ERROR_INVAL;
-@@ -551,6 +574,7 @@ static s32 spurs_initialize_common(u32 spurs_ea, u32 nspus, const char* prefix)
+@@ -663,6 +687,7 @@ static s32 spurs_initialize_common(u32 spurs_ea, u32 nspus, const char* prefix,
      ReleaseSRWLockExclusive(&si->lock);
      ReleaseSRWLockExclusive(&s_inst_directory_lock);
      si->nspus = (nspus > 0 && nspus <= CELL_SPURS_MAX_SPU) ? nspus : 1;
@@ -64,10 +68,10 @@ index 82ea66c6..0342869c 100644
      memset(si->prefix, 0, sizeof(si->prefix));
      if (prefix) memcpy(si->prefix, prefix, 15);
  
-@@ -560,6 +584,11 @@ static s32 spurs_initialize_common(u32 spurs_ea, u32 nspus, const char* prefix)
-     memset(vm_base + spurs_ea, 0, SPURS_INST_SIZE);
-     *(vm_base + spurs_ea + SPURS_NSPUS) = (u8)si->nspus;
-     vm_write64(spurs_ea + SPURS_WKL_FLAG, 0xFFFFFFFFFFFFFFFFull); /* no receiver */
+@@ -677,6 +702,11 @@ static s32 spurs_initialize_common(u32 spurs_ea, u32 nspus, const char* prefix,
+     /* SPU code tests SF1_32_WORKLOADS before it looks a wid >= 16 up. */
+     si->is2 = inst_size == SPURS_INST2_SIZE;
+     if (si->is2) *(vm_base + spurs_ea + SPURS_FLAGS1) |= SPURS_SF1_32_WORKLOADS;
 +    /* libsre's own entry points (e.g. _cellSpursLFQueueInitialize, taken from the real
 +     * library when a port lifts it) validate the instance before touching it: the
 +     * workload must be enabled in wklEnabled and wklEnabled starts at 0xffff as in the
@@ -76,7 +80,7 @@ index 82ea66c6..0342869c 100644
  
      s32 start_rc = spurs_scheduler_start(si);
      AcquireSRWLockExclusive(&si->lock);
-@@ -907,7 +936,8 @@ static s32 spurs_create_taskset(CellSpurs* spurs, CellSpursTaskset* taskset,
+@@ -1061,7 +1091,8 @@ static s32 spurs_create_taskset(CellSpurs* spurs, CellSpursTaskset* taskset,
      /* Write the REAL big-endian CellSpursTaskset layout (fork Option-B) so the lifted
       * SPU leaf + spurs_pm_build_context read valid data (the native writes above are
       * little-endian = garbage to the SPU). Overwrites 0x00-0x80 with BE fields. */
@@ -86,7 +90,7 @@ index 82ea66c6..0342869c 100644
                         taskset_size, /*evf1*/0, /*evf2*/0);
      g_ydkj_real_taskset_ea = taskset_ea;
  
-@@ -949,11 +979,14 @@ s32 cellSpursDestroyTaskset(CellSpursTaskset* taskset)
+@@ -1163,11 +1194,14 @@ s32 cellSpursDestroyTaskset(CellSpursTaskset* taskset)
  
  s32 cellSpursShutdownTaskset(CellSpursTaskset* taskset)
  {
@@ -102,10 +106,10 @@ index 82ea66c6..0342869c 100644
  }
  
 diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
-index 5fc50208..14e50160 100644
+index 623f285b..8f5e34fe 100644
 --- a/runtime/spu/spu_channels.c
 +++ b/runtime/spu/spu_channels.c
-@@ -2061,6 +2061,33 @@ static int spu_taskset_resident_image(const spu_context* ctx)
+@@ -2143,6 +2143,33 @@ static int spu_taskset_resident_image(const spu_context* ctx)
   * at LS 0x3000 (below it is the SPURS kernel/policy/context, 0x290..0x2FFF). */
  #define SPU_TASKSET_TASK_LO 0x3000u
  
@@ -139,7 +143,7 @@ index 5fc50208..14e50160 100644
  /* Content-signature variant: FMOD COPIES codec overlays to the heap before
   * streaming them into the swap slot, so the source EA is unknowable ahead of
   * time -- match the first 16 bytes of the streamed content instead. */
-@@ -2364,9 +2391,14 @@ void spu_spurs_taskset_syscall(spu_context* ctx)   /* non-static: also called by
+@@ -2456,9 +2483,14 @@ void spu_spurs_taskset_syscall(spu_context* ctx)   /* non-static: also called by
              }
              yz_lockstep_block_begin(ctx);
              spu_taskset_parked_add(ts, tid, wobj);
@@ -155,7 +159,7 @@ index 5fc50208..14e50160 100644
              spu_ef_deliver_owed(ctx, wobj);
          }
          ctx->gpr[3]._u32[0] = 0;
-@@ -2807,6 +2839,7 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2905,6 +2937,7 @@ void spu_indirect_branch(spu_context* ctx)
       * the job" and reported stop_code 0, which reads as a runaway and sent a long
       * chase after phantom memory corruption. Decode the target word instead: a
       * `stop` is opcode 0 in the top 11 bits, so this is unambiguous. */
@@ -163,7 +167,7 @@ index 5fc50208..14e50160 100644
      if (!fn) {
          uint32_t p0 = ctx->pc & SPU_LS_MASK;
          if (p0 + 3 < SPU_LS_SIZE) {
-@@ -2816,8 +2849,8 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2914,8 +2947,8 @@ void spu_indirect_branch(spu_context* ctx)
                  ctx->stop_code = w & 0x3FFFu;
                  static int _n = 0;
                  if (PS3_LOG_FIRST(_n, 8))
@@ -175,10 +179,10 @@ index 5fc50208..14e50160 100644
                  return;
              }
 diff --git a/runtime/spu/spu_context.h b/runtime/spu/spu_context.h
-index c5ccbec7..d51b7578 100644
+index 859aa6bd..74730c1a 100644
 --- a/runtime/spu/spu_context.h
 +++ b/runtime/spu/spu_context.h
-@@ -443,6 +443,11 @@ typedef struct spu_context {
+@@ -457,6 +457,11 @@ typedef struct spu_context {
  #define SPU_EVENT_CLEAR(c, b) __atomic_fetch_and(&(c)->event_status, ~(uint32_t)(b), __ATOMIC_SEQ_CST)
  #endif
  
@@ -191,7 +195,7 @@ index c5ccbec7..d51b7578 100644
   * base) that the HLE kernel plants as exitToKernelAddr / selectWorkloadAddr in
   * the SpursKernelContext. A policy module branching to them is performing a
 diff --git a/runtime/spu/spu_dma.h b/runtime/spu/spu_dma.h
-index 8c4ccaa8..ac585d96 100644
+index b68b18e8..9cbb6a94 100644
 --- a/runtime/spu/spu_dma.h
 +++ b/runtime/spu/spu_dma.h
 @@ -18,6 +18,7 @@
@@ -202,7 +206,7 @@ index 8c4ccaa8..ac585d96 100644
  #include <stdint.h>
  #include <string.h>
  #include <stdlib.h>
-@@ -529,6 +530,19 @@ static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
+@@ -594,6 +595,19 @@ static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
              }
          }
      }
@@ -223,18 +227,18 @@ index 8c4ccaa8..ac585d96 100644
       * load; remember where it came from so the substitution below can name it.
       * That guest address is what a write-watch needs to find its producer. */
 diff --git a/runtime/spu/spu_workload.c b/runtime/spu/spu_workload.c
-index 3ce8d0d6..70e10fa1 100644
+index d884d0e8..20ebec92 100644
 --- a/runtime/spu/spu_workload.c
 +++ b/runtime/spu/spu_workload.c
-@@ -391,6 +391,7 @@ typedef struct {
-     int                 have_r3;
-     uint32_t            taskset_ea;   /* captured race-free at dispatch (globals get clobbered) */
-     uint32_t            taskid;
+@@ -405,6 +405,7 @@ typedef struct {
+ #ifndef _WIN32
+     spu_task_pool_item  pool_item;    /* PS3RECOMP_SPU_TASK_POOL hand-off */
+ #endif
 +    uint32_t            taskset_gen;  /* generation of the taskset when the task was created */
  } spu_async_job;
  
  /* ---- Persistent per-taskset local store (LBP_PERSIST_LS) ------------------
-@@ -521,6 +522,27 @@ static uint8_t* ts_running(uint32_t taskset_ea)
+@@ -535,6 +536,27 @@ static uint8_t* ts_running(uint32_t taskset_ea)
  static void ts_lock(void)   { while (InterlockedExchange(&s_ts_lock, 1)) Sleep(0); }
  static void ts_unlock(void) { InterlockedExchange(&s_ts_lock, 0); }
  
@@ -262,7 +266,7 @@ index 3ce8d0d6..70e10fa1 100644
  static void spu_taskset_mark(uint32_t taskset_ea, uint32_t t, int on)
  {
      if (!taskset_ea || t >= 128 || s_ts_held) return;   /* held: caller set it */
-@@ -642,6 +664,7 @@ void spu_taskset_start_pending(uint32_t taskset_ea)
+@@ -660,6 +682,7 @@ void spu_taskset_start_pending(uint32_t taskset_ea)
  
  static void spu_async_run(spu_async_job* j)
  {
@@ -270,7 +274,7 @@ index 3ce8d0d6..70e10fa1 100644
      spu_taskset_mark(j->taskset_ea, j->taskid, 1);
      /* Persistent per-taskset LS: acquire (+serialize) the taskset's LS, or fall
       * back to a fresh per-dispatch LS when disabled / no taskset. */
-@@ -982,7 +1005,7 @@ static void spu_async_run(spu_async_job* j)
+@@ -1000,7 +1023,7 @@ static void spu_async_run(spu_async_job* j)
              fprintf(stderr, "[spu_workload] async image=%d RETURNED rc=%d "
                      "(job ran to completion, did not loop)\n", j->image_id, rc);
              spu_serial_release();
@@ -279,7 +283,7 @@ index 3ce8d0d6..70e10fa1 100644
          }
          /* Persistent LS is retained in its taskset slot for the next task; a
           * per-dispatch LS is freed. */
-@@ -1124,6 +1147,55 @@ static pthread_mutex_t s_sig_lock = PTHREAD_MUTEX_INITIALIZER;
+@@ -1164,6 +1187,55 @@ static pthread_mutex_t s_sig_lock = PTHREAD_MUTEX_INITIALIZER;
  static pthread_cond_t  s_sig_cv   = PTHREAD_COND_INITIALIZER;
  #endif
  
@@ -335,9 +339,9 @@ index 3ce8d0d6..70e10fa1 100644
  /* Which (taskset, task) pairs are currently parked in WAIT_SIGNAL.
   *
   * A PPU->SPU event-flag Set must be able to reach a task that parked WITHOUT
-@@ -1158,15 +1230,35 @@ static volatile uint32_t s_parked_obj[SPU_PARKED_MAX];  /* LS[0x2FD0] wait objec
- static volatile int s_parked_count;
- static volatile int s_parked_hw;
+@@ -1242,9 +1314,29 @@ int spu_taskset_round_busy(uint32_t* taskset_ea, uint32_t* taskId)
+     return busy;
+ }
  
 +/* This thread's own entry in s_parked. A game may recreate a taskset at the same address while
 + * the old task's host thread is still parked (the HLE ShutdownTaskset does not stop it), so two
@@ -363,37 +367,40 @@ index 3ce8d0d6..70e10fa1 100644
  {
 -    uint64_t key = ((uint64_t)taskset_ea << 32) | (uint64_t)(taskId + 1);
 +    const uint64_t key = parked_key(taskset_ea, taskId);
+     spu_round_note(key);
      for (int i = 0; i < SPU_PARKED_MAX; i++)
          if (s_parked[i] == 0) {
-             int hw = __atomic_load_n(&s_parked_hw, __ATOMIC_RELAXED);
-             while (hw <= i && !__atomic_compare_exchange_n(&s_parked_hw, &hw, i + 1, 1,
-                                                            __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
--            s_parked_obj[i] = wait_obj; s_parked[i] = key;
-+            s_parked_obj[i] = wait_obj; s_parked[i] = key; s_tls_parked_slot = i;
+@@ -1258,6 +1350,7 @@ void spu_taskset_parked_add(uint32_t taskset_ea, uint32_t taskId, uint32_t wait_
+             if (!__atomic_compare_exchange_n(&s_parked[i], &expect, key, 0,
+                                              __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) continue;
+             s_parked_obj[i] = wait_obj;
++            s_tls_parked_slot = i;
              __atomic_fetch_add(&s_parked_count, 1, __ATOMIC_RELAXED);
              return;
          }
-@@ -1174,13 +1266,12 @@ void spu_taskset_parked_add(uint32_t taskset_ea, uint32_t taskId, uint32_t wait_
+@@ -1265,14 +1358,13 @@ void spu_taskset_parked_add(uint32_t taskset_ea, uint32_t taskId, uint32_t wait_
  
  void spu_taskset_parked_del(uint32_t taskset_ea, uint32_t taskId)
  {
 -    uint64_t key = ((uint64_t)taskset_ea << 32) | (uint64_t)(taskId + 1);
 -    for (int i = 0; i < SPU_PARKED_MAX; i++)
 -        if (s_parked[i] == key) {
--            s_parked[i] = 0;
+-            s_parked_obj[i] = 0;   /* "unknown" until the next owner sets its own */
+-            __atomic_store_n(&s_parked[i], 0, __ATOMIC_RELEASE);
 -            __atomic_fetch_sub(&s_parked_count, 1, __ATOMIC_RELAXED);
 -            return;
 -        }
 +    const int i = parked_find(parked_key(taskset_ea, taskId));
 +    s_tls_parked_slot = -1;
 +    if (i >= 0) {
-+        s_parked[i] = 0;
++        s_parked_obj[i] = 0;   /* "unknown" until the next owner sets its own */
++        __atomic_store_n(&s_parked[i], 0, __ATOMIC_RELEASE);
 +        __atomic_fetch_sub(&s_parked_count, 1, __ATOMIC_RELAXED);
 +    }
  }
  
  /* Event bits owed to a task, keyed by the OBJECT it waits on (flag - 0x80).
-@@ -1298,15 +1389,7 @@ static void spu_signalled_update(uint32_t taskset_ea, uint32_t taskId, int set)
+@@ -1390,15 +1482,7 @@ static void spu_signalled_update(uint32_t taskset_ea, uint32_t taskId, int set)
  static void spu_taskset_wake_written(void* opaque)
  {
      (void)opaque;
@@ -410,7 +417,7 @@ index 3ce8d0d6..70e10fa1 100644
  }
  
  /* Deliver a signal to a task (callable from any PPU/host thread). */
-@@ -1366,22 +1449,50 @@ void spu_taskset_line_committed(uint32_t line)
+@@ -1487,22 +1571,50 @@ void spu_taskset_line_committed(uint32_t line)
      for (int i = 0; i < n; i++) {
          const uint64_t k = s_parked[i];
          if (!k || (((uint32_t)(k >> 32) + CSTS_SIGNALLED) & ~127u) != line) continue;
@@ -471,7 +478,7 @@ index 3ce8d0d6..70e10fa1 100644
  int spu_taskset_wait_signal(uint32_t taskset_ea, uint32_t taskId)
  {
      if (!taskset_ea || taskId >= 128) return 0;
-@@ -1442,10 +1553,11 @@ int spu_taskset_wait_signal(uint32_t taskset_ea, uint32_t taskId)
+@@ -1563,10 +1675,11 @@ int spu_taskset_wait_signal(uint32_t taskset_ea, uint32_t taskId)
      spu_lockline_lock();
      spu_coh_watch_add(&watch, taskset_ea + CSTS_SIGNALLED, spu_taskset_wake_written, NULL);
      spu_lockline_unlock();
@@ -487,7 +494,7 @@ index 3ce8d0d6..70e10fa1 100644
              static int _n = 0;
              if (++secs && _n < 16) { _n++;
                  fprintf(stderr, "[spu_workload] task %u (taskset 0x%08X) sleeping "
-@@ -1453,33 +1565,19 @@ int spu_taskset_wait_signal(uint32_t taskset_ea, uint32_t taskId)
+@@ -1574,33 +1687,19 @@ int spu_taskset_wait_signal(uint32_t taskset_ea, uint32_t taskId)
              if (drain && secs >= drain) { drained = 1; break; }
          }
      }
@@ -524,7 +531,7 @@ index 3ce8d0d6..70e10fa1 100644
  }
  
  int spu_workload_dispatch_async(const uint8_t* image, uint32_t image_size,
-@@ -1529,7 +1627,8 @@ int spu_workload_dispatch_async(const uint8_t* image, uint32_t image_size,
+@@ -1650,7 +1749,8 @@ int spu_workload_dispatch_async(const uint8_t* image, uint32_t image_size,
       * the next CreateTask overwriting the single-slot globals -- with two audio
       * tasks that made both run task 1's descriptor. */
      { extern uint32_t g_ydkj_real_taskset_ea, g_ydkj_real_taskid;

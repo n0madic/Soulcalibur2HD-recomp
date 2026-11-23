@@ -3,14 +3,17 @@ Boot "Loading..." overlay: the window is black for the first seconds of a title.
 - PS3RECOMP_LOADING_OVERLAY=1 makes the draw engine report rsx_draw_engine_loading_overlay() until the first presented
   frame with a lit pixel in it (three pixels are read back per frame meanwhile), or 3600 frames.
 - rsx_loading_overlay.h renders the text on the CPU (5x7 bitmap font); the Metal backend draws it with its display blit,
-  the Vulkan backend copies it over the swapchain image after the blit. The guest's surfaces are not touched.
+  the Vulkan backend copies it over the swapchain image after the blit, in the corner of the letterboxed picture, not
+  of the window. The guest's surfaces are not touched.
 - The D3D12 backend does not run the draw engine and has no overlay.
 
+---
+
 diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
-index ec7cbe42..60d96fa7 100644
+index cc30f836..a430181d 100644
 --- a/libs/video/rsx_draw_engine.c
 +++ b/libs/video/rsx_draw_engine.c
-@@ -214,6 +214,7 @@ static struct {
+@@ -234,6 +234,7 @@ static struct {
      u64 texture_use_serial;
      u32 guest_draws;
      u32 last_guest_draws;
@@ -18,8 +21,8 @@ index ec7cbe42..60d96fa7 100644
      u32 last_present_surface;
      u32 last_flip_buffer;
      u64 write_serial;       /* orders colour and depth writes to one address */
-@@ -3706,12 +3707,45 @@ static u32 eng_present_surface(u32 buffer_id)
-     return eng_current_surface();
+@@ -4378,12 +4379,45 @@ static void eng_frame_hooks(void)
+     eng_dbz_stats_frame();
  }
  
 +/* The "Loading..." overlay (PS3RECOMP_LOADING_OVERLAY=1): a title spends its first seconds clearing and fading
@@ -64,9 +67,9 @@ index ec7cbe42..60d96fa7 100644
      if (getenv("PS3RECOMP_METAL_FRAME_DUMP") && g.frames % 120 == 0) {
          u32 current = eng_current_surface();
          fprintf(stderr, "[rsx capture] frame=%u buffer=%u selected=%u current=%u draws=%u surfaces=%u\n",
-@@ -3794,6 +3828,10 @@ int rsx_draw_engine_init(u32 width, u32 height)
-     sink.flip             = sink_flip;
+@@ -4496,6 +4530,10 @@ int rsx_draw_engine_init(u32 width, u32 height)
      rsx_dispatch_init(&g.rsx, &sink);
+     g.decoded_textures_valid = 0;
      g.ready = 1;
 +    {
 +        const char* e = getenv("PS3RECOMP_LOADING_OVERLAY");
@@ -76,10 +79,10 @@ index ec7cbe42..60d96fa7 100644
      cellGcm_replay_display_buffers_to_engine();
      fprintf(stderr, "[rsx engine] register-file draw engine up (%ux%u)\n",
 diff --git a/libs/video/rsx_draw_engine.h b/libs/video/rsx_draw_engine.h
-index 64f7d75a..de24927e 100644
+index 287a75e3..c0a13ef2 100644
 --- a/libs/video/rsx_draw_engine.h
 +++ b/libs/video/rsx_draw_engine.h
-@@ -375,6 +375,10 @@ void rsx_draw_engine_guest_wrote(u32 location, u32 offset, u32 pitch, u32 w, u32
+@@ -401,6 +401,10 @@ void rsx_draw_engine_guest_wrote(u32 location, u32 offset, u32 pitch, u32 w, u32
   * memory first, so the transfer sees (or overwrites) the resolved pixels. */
  void rsx_draw_engine_guest_access(u32 location, u32 offset, u32 bytes);
  
@@ -170,38 +173,38 @@ index 00000000..40e8d6c7
 +
 +#endif
 diff --git a/libs/video/rsx_metal_backend.m b/libs/video/rsx_metal_backend.m
-index 5b423c20..2880247d 100644
+index 0264f810..434af40c 100644
 --- a/libs/video/rsx_metal_backend.m
 +++ b/libs/video/rsx_metal_backend.m
-@@ -2527,6 +2527,7 @@ static void release_surfaces(void)
-  * --------------------------------------------------------------------------*/
+@@ -2555,6 +2555,7 @@ static void release_surfaces(void)
  
  #include "rsx_draw_engine.h"
+ #include "rsx_present_thread.h"
 +#include "rsx_loading_overlay.h"
  
- #define ENG_MAX_OBJECTS  4096
- #define ENG_MAX_PIPES    4096
-@@ -2657,6 +2658,8 @@ static void release_surfaces(void)
- static int   s_eng_fxaa = -1;
- static float s_eng_sharpen = -1.0f;
+ /* Textures share the table with targets, views and per-draw copies, and a
+  * released one keeps its slot until the command buffer that may use it is
+@@ -2713,6 +2714,8 @@ static void release_surfaces(void)
+ static float s_eng_contrast = -1.0f;
+ static int   s_eng_upscale = -1;
  static id<MTLRenderPipelineState> s_eng_fxaa_pso;
 +static id<MTLTexture>             s_loading_tex;      /* the boot "Loading..." text */
 +static unsigned                   s_loading_scale;
  static MTLPixelFormat             s_eng_fxaa_pso_fmt;
  static id<MTLTexture>             s_eng_fxaa_tex;
- 
-@@ -3082,6 +3085,7 @@ static void eng_shutdown(void* user)
-     s_eng_linear_sampler = nil;
-     s_eng_fxaa_pso = nil;
-     s_eng_fxaa_tex = nil;
+ /* PS3_AA=smaa: its library (third_party/smaa/smaa_msl.h), the three passes'
+@@ -3234,6 +3237,7 @@ static void eng_shutdown(void* user)
+     s_eng_smaa_edges = s_eng_smaa_weights = s_eng_smaa_out = nil;
+     s_eng_mfx_scaler = nil;
+     s_eng_mfx_out = nil;
 +    s_loading_tex = nil;
      s_eng_active = 0;
      s_eng_encoding_failed = 0;
      s_eng_checked_completed = 0;
-@@ -4249,6 +4253,36 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
-  * PS3_SHARPEN this pass sharpens it as it samples. Either one that is off or
-  * fails is skipped. The picture keeps its aspect ratio: it is fitted into the drawable and
-  * centred, and the rest is black (letterbox). */
+@@ -4617,6 +4621,37 @@ static Class eng_metalfx_descriptor_class(void)
+     return nil;
+ }
+ 
 +/* The boot "Loading..." text (rsx_loading_overlay.h), drawn over the bottom right corner of the display pass with
 + * the same full-screen blit, its viewport shrunk to the text. */
 +static void eng_draw_loading(id<MTLRenderCommandEncoder> e, id<MTLTexture> dst)
@@ -227,16 +230,17 @@ index 5b423c20..2880247d 100644
 +    [e setRenderPipelineState:s_eng_blit_pso];
 +    [e setFragmentTexture:s_loading_tex atIndex:0];
 +    [e setFragmentSamplerState:s_eng_point_sampler atIndex:0];
-+    { const struct { float gamma, sharp, px[2]; } plain = { 1.0f, 0.0f, { 0.0f, 0.0f } };   /* no gamma, no sharpening */
++    { const struct { float gamma, sharp, px[2], vib, con, pad[2]; } plain =   /* PresentP: no gamma, sharpening, vibrance */
++          { 1.0f, 0.0f, { 0.0f, 0.0f }, 0.0f, 1.0f, { 0.0f, 0.0f } };
 +      [e setFragmentBytes:&plain length:sizeof plain atIndex:0]; }
 +    [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 +}
 +
- static void eng_blit_to_display(id<MTLCommandBuffer> cb, id<MTLTexture> src,
-                                 id<MTLTexture> dst)
- {
-@@ -4294,6 +4328,7 @@ static void eng_blit_to_display(id<MTLCommandBuffer> cb, id<MTLTexture> src,
-           { 1.0f / (float)[src width], 1.0f / (float)[src height] } };
+ /* Put a surface on the drawable. A straight blit would need matching formats
+  * and sizes; a full-screen sample needs neither, and the guest's surfaces are
+  * routinely a different size from the window.
+@@ -4683,6 +4718,7 @@ static void eng_blit_to_display(id<MTLCommandBuffer> cb, id<MTLTexture> src,
+           s_eng_vibrance, s_eng_contrast, { 0.0f, 0.0f } };
        [e setFragmentBytes:&p length:sizeof p atIndex:0]; }
      [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 +    if (rsx_draw_engine_loading_overlay()) eng_draw_loading(e, dst);
@@ -244,19 +248,19 @@ index 5b423c20..2880247d 100644
  }
  
 diff --git a/libs/video/rsx_vulkan_backend.c b/libs/video/rsx_vulkan_backend.c
-index 64240160..352e4b23 100644
+index ba99e33d..98113efb 100644
 --- a/libs/video/rsx_vulkan_backend.c
 +++ b/libs/video/rsx_vulkan_backend.c
-@@ -52,6 +52,7 @@
- #include "rsx_fp_decompiler.h"
- #include "rsx_shader_spirv.h"
+@@ -61,6 +61,7 @@
  #include "rsx_draw_engine.h"
+ #include "metal_frame_rate.h"   /* portable bounded present-rate statistics */
+ #include "rsx_present_thread.h"
 +#include "rsx_loading_overlay.h"
  #include "vulkan/rsx_vk_fallback_vert.spv.h"
  #include "vulkan/rsx_vk_fallback_frag.spv.h"
  
-@@ -1897,6 +1898,40 @@ static void vk_swapchain_lost(void)
-     if (vk_create_swapchain()) vk_window_drop("the swapchain could not be recreated");
+@@ -2129,6 +2130,41 @@ static vk_rect vk_window_fit(void)
+     return r;
  }
  
 +/* The boot "Loading..." text (rsx_loading_overlay.h): copied over the bottom right corner of the swapchain image after
@@ -267,7 +271,8 @@ index 64240160..352e4b23 100644
 +
 +static void vk_window_loading(VkCommandBuffer cmd, u32 idx)
 +{
-+    const u32 dw = s_vk.sc_extent.width, dh = s_vk.sc_extent.height;
++    const vk_rect fit = vk_window_fit();
++    const u32 dw = fit.w, dh = fit.h;
 +    const unsigned scale = rsx_loading_overlay_scale(dh);
 +    const unsigned w = rsx_loading_overlay_width(scale), h = rsx_loading_overlay_height(scale);
 +    if (w > dw || h > dh) return;
@@ -288,15 +293,15 @@ index 64240160..352e4b23 100644
 +    pvkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
 +    VkBufferImageCopy region = {
 +        .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
-+        .imageOffset = { (int32_t)x, (int32_t)y, 0 }, .imageExtent = { w, h, 1 },
++        .imageOffset = { (int32_t)(fit.x + x), (int32_t)(fit.y + y), 0 }, .imageExtent = { w, h, 1 },
 +    };
 +    pvkCmdCopyBufferToImage(cmd, s_loading_buf.buf, s_vk.sc_images[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 +}
 +
- /* Blit the offscreen target into the next swapchain image and present it. */
- static void vk_present_window(void)
- {
-@@ -1937,6 +1972,7 @@ static void vk_present_window(void)
+ /* Record the blit of the offscreen target into swapchain image `idx`
+  * (letterboxed to the frame's aspect ratio), leaving it in PRESENT_SRC. */
+ static void vk_record_window_blit(VkCommandBuffer cb, u32 idx)
+@@ -2160,6 +2196,7 @@ static void vk_record_window_blit(VkCommandBuffer cb, u32 idx)
      pvkCmdBlitImage(cb, s_vk.color.img, VK_IMAGE_LAYOUT_GENERAL,
                      s_vk.sc_images[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                      1, &blit, VK_FILTER_LINEAR);
@@ -304,7 +309,7 @@ index 64240160..352e4b23 100644
      b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
      b.dstAccessMask = 0;
      b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-@@ -4029,6 +4065,8 @@ void rsx_vulkan_backend_shutdown(void)
+@@ -4889,6 +4926,8 @@ void rsx_vulkan_backend_shutdown(void)
          vk_destroy_image(&s_vk.color);
          vk_destroy_buffer(&s_vk.vertices);
          vk_destroy_buffer(&s_vk.readback);
@@ -312,4 +317,4 @@ index 64240160..352e4b23 100644
 +        s_loading_scale = 0;
          if (s_vk.fence) pvkDestroyFence(s_vk.device, s_vk.fence, NULL);
          if (s_vk.pool)  pvkDestroyCommandPool(s_vk.device, s_vk.pool, NULL);
-         if (s_vk.present_fence) pvkDestroyFence(s_vk.device, s_vk.present_fence, NULL);
+         for (u32 i = 0; i < VK_PRESENT_SLOTS; i++) {

@@ -12,8 +12,8 @@
 # Debian, for the window, and the PulseAudio or ALSA ones, libpulse-dev / libasound2-dev, for sound). Layout (generated):
 #   build/ps3recomp/   pinned clone of github.com/sp00nznet/ps3recomp, with patches/ applied
 #   build/deps/        pinned sources and the static install prefix of SDL2, glslang, SPIRV-Tools, SPIRV-Cross
-#                      (prefix/), and for Windows of SDL2, glslang and the Vulkan headers (prefix-windows/): the
-#                      game is drawn through the Vulkan backend there, in an SDL window
+#                      (prefix/), and for Windows of glslang and the Vulkan headers (prefix-windows/): the
+#                      game is drawn through the Vulkan backend there, in the toolkit's Win32 window
 #   build/host/        cmake build tree of the host (build/host-windows/ for Windows)
 #   dist/host/         sc2hd_host and sdk/ (the headers and tools a game module is built against); for Windows
 #                      dist/host-windows/ with sc2hd_host.exe and, in sdk/, the import library the game DLL links against
@@ -24,7 +24,7 @@ BUILD="$ROOT/build"
 TOOLKIT="$BUILD/ps3recomp"
 DEPS="$BUILD/deps"
 PREFIX="$DEPS/prefix"
-TOOLKIT_REV="4e8f3ca87a3e1d87bb83b8b7e9348fe2685cd514"   # v0.18.0
+TOOLKIT_REV="d81c393ee72db80ef89aa4464b23c466edda44b0"   # v0.20.0
 
 # Pinned dependency sources (all permissive: zlib, BSD-3-Clause / Apache-2.0).
 SDL_TAG="release-2.32.10"
@@ -138,15 +138,13 @@ if [[ "$TARGET" == native ]]; then
 fi
 
 if [[ "$TARGET" == windows ]]; then
-  # The Vulkan backend's window (SDL2), guest shaders (glslang) and headers, built with the Windows toolchain into
-  # their own prefix. XInput and WASAPI stay the pad and audio backends.
+  # The Vulkan backend's guest shaders (glslang) and headers, built with the Windows toolchain into their own prefix.
+  # The window is the toolkit's own Win32 one; XInput and WASAPI are the pad and audio backends.
   PREFIX="$DEPS/prefix-windows"
   WIN_TC=(-DCMAKE_TOOLCHAIN_FILE="$ROOT/scripts/mingw-w64.cmake")
   needs() { [[ ! -f "$DEPS/windows-$1.done" ]]; }
-  if needs sdl2; then fetch sdl2 https://github.com/libsdl-org/SDL.git "$SDL_TAG"; fi
   if needs glslang; then fetch_glslang; fi
   if needs vulkan-headers; then fetch vulkan-headers https://github.com/KhronosGroup/Vulkan-Headers.git "$VULKAN_HEADERS_TAG"; fi
-  build_dep windows-sdl2 "$DEPS/src/sdl2" "${WIN_TC[@]}" -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST=OFF
   build_dep windows-vulkan-headers "$DEPS/src/vulkan-headers" "${WIN_TC[@]}"
   build_glslang windows-glslang "${WIN_TC[@]}"
 fi
@@ -184,11 +182,11 @@ lic() {  # lic <name> <file>
   [[ -f "$2" ]] && cp "$2" "$DIST/licenses/$1.txt"
 }
 lic ps3recomp "$TOOLKIT/LICENSE"
-lic SDL2 "$DEPS/src/sdl2/LICENSE.txt"
 lic glslang "$DEPS/src/glslang/LICENSE.txt"
 lic SPIRV-Tools "$DEPS/src/glslang/External/spirv-tools/LICENSE"
 lic SPIRV-Headers "$DEPS/src/glslang/External/spirv-tools/external/spirv-headers/LICENSE"
 if [[ "$TARGET" == native ]]; then
+  lic SDL2 "$DEPS/src/sdl2/LICENSE.txt"
   lic SPIRV-Cross "$DEPS/src/spirv-cross/LICENSE"
 else
   lic Vulkan-Headers "$DEPS/src/vulkan-headers/LICENSE.md"

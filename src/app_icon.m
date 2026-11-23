@@ -7,7 +7,7 @@
 
 #include "sc2hd_icon.h"
 
-/* Called by the toolkit's Metal backend (patches/0009). */
+/* main.cpp sets this as rsx_metal_app_icon_hook, which the toolkit's Metal backend calls (patches/0009). */
 void sc2hd_set_app_icon(void)
 {
     @autoreleasepool {

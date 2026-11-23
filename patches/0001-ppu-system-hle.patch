@@ -1,20 +1,18 @@
-PPU runtime and system-library HLE fixes Soulcalibur II HD needs.
+cellSaveData fixes Soulcalibur II HD needs.
 
-- cellSaveData: first boot has no save. AutoLoad can report that as ERROR_NODATA or ERROR_CBRESULT
+- First boot has no save. AutoLoad can report that as ERROR_NODATA or ERROR_CBRESULT
   (PS3_SAVEDATA_NODATA_OK=0|2, what the hardware returns when the stat callback answers ERR_NODATA) instead of
   CELL_OK with an all-zero buffer the game decoded as its options (picture at a tenth of its brightness). The saves
   live under PS3_HDD0_ROOT, not in the process's working directory.
-- PS3_DEV_FLASH may list several roots (':' on POSIX, ';' on Windows); the first one that holds the file wins.
-  One resolver, ps3_dev_flash_path (sys_fs.c), serves both halves of the split filesystem, cellFs (ppu_fs) and the raw
-  sys_fs syscalls; sys_fs used to take the whole list as a single directory.
+- (PS3_DEV_FLASH with several roots, which this patch used to add, is the toolkit's since v0.20.0: #605.)
 
 ---
 
 diff --git a/libs/system/cellSaveData.c b/libs/system/cellSaveData.c
-index 1fb1b120..ba3e1d4c 100644
+index d9210823..d0a4a120 100644
 --- a/libs/system/cellSaveData.c
 +++ b/libs/system/cellSaveData.c
-@@ -64,6 +64,18 @@ static void adopt_gamedata_root(void)
+@@ -65,6 +65,18 @@ static void adopt_gamedata_root(void)
      const char* env = getenv("PS3_GAMEDATA_ROOT");
      if (env && *env)
          snprintf(s_save_root, sizeof(s_save_root), "%s/dev_hdd0/home/00000001/savedata", env);
@@ -33,7 +31,7 @@ index 1fb1b120..ba3e1d4c 100644
  }
  
  /* Ensure directory (and parents) exist */
-@@ -457,7 +469,7 @@ static u32 enumerate_save_dirs(const char* prefix, CellSaveDataDirList* dirList,
+@@ -475,7 +487,7 @@ static u32 enumerate_save_dirs(const char* prefix, CellSaveDataDirList* dirList,
  #ifdef _WIN32
      {
          char search[1024];
@@ -42,7 +40,7 @@ index 1fb1b120..ba3e1d4c 100644
          for (char* p = search; *p; p++) {
              if (*p == '/') *p = '\\';
          }
-@@ -486,7 +498,7 @@ static u32 enumerate_save_dirs(const char* prefix, CellSaveDataDirList* dirList,
+@@ -501,7 +513,7 @@ static u32 enumerate_save_dirs(const char* prefix, CellSaveDataDirList* dirList,
      }
  #else
      {
@@ -51,7 +49,7 @@ index 1fb1b120..ba3e1d4c 100644
          if (!dp)
              return 0;
  
-@@ -496,7 +508,7 @@ static u32 enumerate_save_dirs(const char* prefix, CellSaveDataDirList* dirList,
+@@ -511,7 +523,7 @@ static u32 enumerate_save_dirs(const char* prefix, CellSaveDataDirList* dirList,
                  continue;
              /* Check it's a directory */
              char full[1024];
@@ -60,7 +58,7 @@ index 1fb1b120..ba3e1d4c 100644
              if (!dir_exists(full))
                  continue;
              if (prefix && prefix[0] && strncmp(de->d_name, prefix, strlen(prefix)) != 0)
-@@ -531,50 +543,50 @@ static u32 savedata_content_type(const char* name)
+@@ -543,50 +555,50 @@ static u32 savedata_content_type(const char* name)
      return CELL_SAVEDATA_FILETYPE_NORMALFILE;
  }
  
@@ -155,7 +153,7 @@ index 1fb1b120..ba3e1d4c 100644
  /* Enumerate files in a save directory. Returns count, fills fileList up to max. */
  static u32 enumerate_save_files(const char* save_path,
                                   CellSaveDataFileStat* fileList, u32 max)
-@@ -595,7 +607,7 @@ static u32 enumerate_save_files(const char* save_path,
+@@ -607,7 +619,7 @@ static u32 enumerate_save_files(const char* save_path,
                  continue;
              if (count < max && fileList) {
                  memset(&fileList[count], 0, sizeof(CellSaveDataFileStat));
@@ -164,7 +162,7 @@ index 1fb1b120..ba3e1d4c 100644
                  strncpy(fileList[count].fileName, fd.cFileName,
                          CELL_SAVEDATA_FILENAME_SIZE - 1);
                  ULARGE_INTEGER sz;
-@@ -632,7 +644,7 @@ static u32 enumerate_save_files(const char* save_path,
+@@ -644,7 +656,7 @@ static u32 enumerate_save_files(const char* save_path,
  #endif
              if (count < max && fileList) {
                  memset(&fileList[count], 0, sizeof(CellSaveDataFileStat));
@@ -173,7 +171,7 @@ index 1fb1b120..ba3e1d4c 100644
                  strncpy(fileList[count].fileName, de->d_name,
                          CELL_SAVEDATA_FILENAME_SIZE - 1);
                  fileList[count].st_size = (u64)st.st_size;
-@@ -737,8 +749,8 @@ static s32 process_file_op(const char* save_path, CellSaveDataFileSet* set)
+@@ -750,8 +762,8 @@ static s32 process_file_op(const char* save_path, CellSaveDataFileSet* set)
          size_t wrote = fwrite(set->fileBuf, 1, write_size, fp);
          int failed = wrote != write_size;
          if (fclose(fp) != 0) failed = 1;
@@ -184,7 +182,7 @@ index 1fb1b120..ba3e1d4c 100644
          return failed ? CELL_SAVEDATA_ERROR_ACCESS_ERROR : (s32)wrote;
      }
  
-@@ -1193,7 +1205,7 @@ static s32 savedata_fixed(int is_save, CellSaveDataSetList* setList,
+@@ -1206,7 +1218,7 @@ static s32 savedata_fixed(int is_save, CellSaveDataSetList* setList,
          }
          printf("[cellSaveData] savedata_fixed: cbresult=%d listed=%u/%u prefix='%s' root='%s'\n",
                 result, listed, count,
@@ -193,8 +191,8 @@ index 1fb1b120..ba3e1d4c 100644
          SAVEDATA_REJECT(CELL_SAVEDATA_ERROR_CBRESULT, w);
      }
      if (!funcStat)
-@@ -1252,6 +1264,20 @@ s32 cellSaveDataListAutoLoad(u32 version, u32 errDialog,
-     return savedata_fixed(0, setList, setBuf, funcFixed, funcStat, funcFile, userdata);
+@@ -1278,6 +1290,20 @@ s32 cellSaveDataListAutoLoad(u32 version, u32 errDialog,
+                               funcStat, funcFile, container, userdata);
  }
  
 +/* AutoLoad reports a first-boot "no save data" as CELL_OK by default (flOw parks in its
@@ -214,7 +212,7 @@ index 1fb1b120..ba3e1d4c 100644
  s32 cellSaveDataAutoSave2(u32 version, const char* dirName,
                             u32 errDialog,
                             CellSaveDataSetBuf* setBuf,
-@@ -1319,7 +1345,7 @@ s32 cellSaveDataAutoLoad2(u32 version, const char* dirName,
+@@ -1345,7 +1371,7 @@ s32 cellSaveDataAutoLoad2(u32 version, const char* dirName,
       * compat return until that is understood -- it was dropped once already
       * in the fold merge and cost a boot regression. */
      s32 r = savedata_execute(dirName, 0, setBuf, funcStat, funcFile, userdata);
@@ -223,7 +221,7 @@ index 1fb1b120..ba3e1d4c 100644
  }
  
  s32 cellSaveDataDelete2(u32 container)
-@@ -1445,7 +1471,7 @@ s32 cellSaveDataAutoLoad(u32 version, const char* dirName,
+@@ -1471,7 +1497,7 @@ s32 cellSaveDataAutoLoad(u32 version, const char* dirName,
      /* Same as cellSaveDataAutoLoad2 above, including flОw's first-boot compat
       * return (it calls this old non-_2 variant). */
      s32 r = savedata_execute(dirName, 0, setBuf, funcStat, funcFile, userdata);
@@ -232,67 +230,3 @@ index 1fb1b120..ba3e1d4c 100644
  }
  
  s32 cellSaveDataDelete(u32 version, const char* dirName,
-diff --git a/runtime/ppu/ppu_fs.cpp b/runtime/ppu/ppu_fs.cpp
-index f73907c2..849ba9f9 100644
---- a/runtime/ppu/ppu_fs.cpp
-+++ b/runtime/ppu/ppu_fs.cpp
-@@ -127,6 +127,7 @@ static void guest_strcpy(char* dst, uint32_t gaddr, size_t cap)
- /* Defined in runtime/syscalls/sys_fs.c -- shared by all three path
-  * translators. (extern "C" is ill-formed at block scope.) */
- extern "C" void ps3_vfs_ps3game_fallback(char* path, size_t cap);
-+extern "C" void ps3_dev_flash_path(char* out, size_t cap, const char* roots, const char* rel);
- 
- /* Translate a guest path to a host path under ppu_vfs_root. Known PS3 mount
-  * prefixes are stripped; the rest is appended to the root. */
-@@ -168,7 +169,7 @@ static void host_path(char* out, size_t cap, const char* guest)
-     if (strncmp(guest, "/dev_flash/", 11) == 0) {
-         const char* fw = getenv("PS3_DEV_FLASH");
-         if (!fw || !*fw) fw = "D:/recomp/tools/rpcs3/dev_flash";
--        snprintf(out, cap, "%s/%s", fw, guest + 11);
-+        ps3_dev_flash_path(out, cap, fw, guest + 11);
-         for (char* p = out; *p; p++) if (*p == '\\') *p = '/';
-         return;
-     }
-diff --git a/runtime/syscalls/sys_fs.c b/runtime/syscalls/sys_fs.c
-index f076ef89..acf3661a 100644
---- a/runtime/syscalls/sys_fs.c
-+++ b/runtime/syscalls/sys_fs.c
-@@ -76,6 +76,29 @@ static void fs_normalize_sep(char* p) {
- #endif
- }
- 
-+/* The host path of `rel`, a path under /dev_flash (without the mount prefix), for `roots`: PS3_DEV_FLASH, one
-+ * directory or a list of them (':' on POSIX, ';' on Windows). The first root that holds the file wins, so a
-+ * directory of stand-ins can shadow firmware files; the first root is used when none has it. The parts are
-+ * joined with '/', the caller converts the separators to its own convention. Shared by the sys_fs and the
-+ * ppu_fs (cellFs) translators, which have to agree. */
-+void ps3_dev_flash_path(char* out, size_t cap, const char* roots, const char* rel)
-+{
-+#ifdef _WIN32
-+    const char sep = ';';
-+#else
-+    const char sep = ':';
-+#endif
-+    const char* e = strchr(roots, sep);
-+    const size_t first_n = e ? (size_t)(e - roots) : strlen(roots);
-+    for (const char* r = roots; r && *r; r = e ? e + 1 : NULL) {
-+        e = strchr(r, sep);
-+        snprintf(out, cap, "%.*s/%s", e ? (int)(e - r) : (int)strlen(r), r, rel);
-+        struct stat st;
-+        if (stat(out, &st) == 0) return;
-+    }
-+    snprintf(out, cap, "%.*s/%s", (int)first_n, roots, rel);
-+}
-+
- /* Extracted game trees come in two shapes: the disc layout (<root>/PS3_GAME/
-  * USRDIR/...) and a flattened one (<root>/USRDIR/...). cellGame hands the title
-  * disc-style paths either way -- cellGameContentPermit reports
-@@ -193,7 +216,7 @@ void sys_fs_translate_path(const char* ps3_path, char* host_path, int host_path_
-         static const char* fw = NULL; static int fw_init = 0;
-         if (!fw_init) { fw = getenv("PS3_DEV_FLASH"); fw_init = 1; }
-         if (fw && *fw && strncmp(ps3_path, "/dev_flash/", 11) == 0) {
--            snprintf(host_path, (size_t)host_path_size, "%s/%s", fw, ps3_path + 11);
-+            ps3_dev_flash_path(host_path, (size_t)host_path_size, fw, ps3_path + 11);
-             fs_normalize_sep(host_path);
-             return;
-         }

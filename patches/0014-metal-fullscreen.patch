@@ -1,17 +1,17 @@
-Metal fullscreen: start in fullscreen on request, Ctrl+Cmd+F toggles it.
+Metal fullscreen: Ctrl+Cmd+F toggles it.
 
-- PS3RECOMP_FULLSCREEN=1 (the launcher's --fullscreen) puts the window into native macOS fullscreen right after
-  it is shown. The picture keeps its aspect ratio there as in a resized window.
 - The app menu gets "Toggle Full Screen" on Ctrl+Cmd+F (the window is a fullscreen-primary window, so the green
-  button does the same). The Vulkan backend reads the same variable and has F11 / Alt+Enter (0013).
+  button does the same).
+- (PS3RECOMP_FULLSCREEN=1, the launcher's --fullscreen, is the toolkit's since v0.20.0 for Metal and Vulkan: #614. The
+  Vulkan window's resizing, F11 / Alt+Enter and letterbox, which patch 0013 used to add, are the toolkit's too.)
 
 ---
 
 diff --git a/libs/video/rsx_metal_backend.m b/libs/video/rsx_metal_backend.m
-index 2880247d..0c8fa725 100644
+index 434af40c..be0f2ea4 100644
 --- a/libs/video/rsx_metal_backend.m
 +++ b/libs/video/rsx_metal_backend.m
-@@ -866,6 +866,11 @@ static int create_window_impl(const char* title)
+@@ -878,6 +878,11 @@ static int create_window_impl(const char* title)
          NSString* quitTitle = [@"Quit " stringByAppendingString:[NSString stringWithUTF8String:(title ? title : "ps3recomp")]];
          NSMenuItem* quit = [[NSMenuItem alloc] initWithTitle:quitTitle action:@selector(quit:) keyEquivalent:@"q"];
          [quit setTarget:s_quit_target];
@@ -23,20 +23,3 @@ index 2880247d..0c8fa725 100644
          [appMenu addItem:quit];
          [appItem setSubmenu:appMenu];
          [NSApp setMainMenu:bar];
-@@ -911,10 +916,16 @@ static int create_window_impl(const char* title)
-     [view setWantsLayer:YES];
-     [view setLayer:s_layer];
- 
-+    [s_window setCollectionBehavior:NSWindowCollectionBehaviorFullScreenPrimary];
-     [s_window makeKeyAndOrderFront:nil];
-     [NSApp activateIgnoringOtherApps:YES];
-     if (was_fullscreen) [s_window toggleFullScreen:nil];
-     fps_start();
-+    /* PS3RECOMP_FULLSCREEN=1 (--fullscreen), the same for every backend: start in fullscreen; the picture is letterboxed as in a window. */
-+    {
-+        const char* fs = getenv("PS3RECOMP_FULLSCREEN");
-+        if (fs && fs[0] && fs[0] != '0') [s_window toggleFullScreen:nil];
-+    }
-     return 0;
- }
- 

@@ -76,8 +76,8 @@ derived from the game, so it must not be shared.
   DLL links against (the module exports only what the host looks up; the DLL names `sc2hd_host.exe`, so the host must keep that
   file name). `scripts/mingw-w64.cmake` prefers a MinGW clang (llvm-mingw, WinLibs' LLVM build): GCC's MinGW port has only
   emulated thread-local storage, a call per access, and the SPU threads live on their thread-locals. The game is drawn by the
-  Vulkan backend (`patches/0006`, SDL2 window, `vulkan-1.dll` loaded at run time, glslang for the guest programs; the
-  dependencies are built into `build/deps/prefix-windows`), with D3D12 as the fallback when there is no Vulkan driver
+  Vulkan backend (the toolkit's Windows build since v0.20.0, #746: its own Win32 window, `vulkan-1.dll` loaded at run time,
+  glslang for the guest programs; glslang and the Vulkan headers are built into `build/deps/prefix-windows`), with D3D12 as the fallback when there is no Vulkan driver
   (`SC2HD_D3D12=1` forces it). The D3D12 backend draws only the toolkit's old live-draw path, which never resolves this game's
   supersampled scene: a black picture after the intro. Run on a real Windows 11 machine (Intel Arc 140V): intro movie, menus,
   attract demos and fights, sound clean. `scripts/package.sh` packs it.
@@ -90,7 +90,7 @@ derived from the game, so it must not be shared.
   WSLg's X11, sound through its PulseAudio): Ubuntu's Mesa has no Vulkan driver for the GPU there, so it is llvmpipe again;
   the intro movie runs at 60 frames a second and the attract-mode fights draw correctly at about 10. The Vulkan backend and
   draw engine fixes made for Windows (`patches/0005`, `patches/0006`) are shared code and apply here too. The toolkit's keyboard fallback was Windows and
-  macOS only; `patches/0004` adds an SDL one (`SDL_GetKeyboardState`, the same keys, while the window has the focus), checked with
+  macOS only; `patches/0004` added an SDL one (the toolkit's since v0.20.0, #612) (`SDL_GetKeyboardState`, the same keys, while the window has the focus), checked with
   `xdotool` under Xvfb: Return leaves the intro, arrows and Z work in the menus.
 - Icon: the host carries the neutral `assets/icon/sc2hd.png` (`scripts/make_icon.py` turns it into the Windows icon resource
   and a bitmap for the macOS Dock icon, set through a hook the Metal backend calls, `patches/0009`).

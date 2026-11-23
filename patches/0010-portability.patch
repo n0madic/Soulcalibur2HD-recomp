@@ -1,68 +1,43 @@
-Module access and portability: separate game module, optional LGPL decoder, MinGW GCC.
+Module access and portability: separate game module, MinGW.
 
 - Accessor functions for the thread-local state of the PPU trampoline and the SPU context
   (SPU_MODULE_ACCESSORS in spu_context.h, ppu_lifter.py), so a separately built game module can reach it.
-- The LGPL-2.1 ATRAC3plus decoder is optional (PS3RECOMP_ATRAC_LGPL, default ON). With it OFF a stub answers
-  at3p_open with NULL, so the library has no LGPL code in it.
-- ppu_loader.cpp builds with MinGW GCC: the profiling sampler (PS3_SAMPLE_*) reads the sampled thread's stack through
-  ReadProcessMemory there (GCC has no structured exception handling), and ppu_resv_break is not declared extern "C"
-  and defined static afterwards.
 - timespec_get is not declared by the MinGW msvcrt headers (only for UCRT): spu_interp.c's profiling sampler (the toolkit's
   interp_stats_step) falls back to time(), spu_workload.c's job profiler uses clock_gettime like the rest of the file.
+- rsx_present_thread.h: the Vulkan backend times its present halves with rsx_present_thread_now, which existed only
+  in the POSIX half of the header, so v0.20.0's Vulkan backend did not build for Windows (#746 and #752 merged side by
+  side). Windows gets one on QueryPerformanceCounter.
+- (The optional LGPL ATRAC decoder and the MinGW GCC build of ppu_loader.cpp are the toolkit's since v0.20.0: #611, #610.)
 
 ---
 
-diff --git a/CMakeLists.txt b/CMakeLists.txt
-index e6065c67..c2dcab12 100644
---- a/CMakeLists.txt
-+++ b/CMakeLists.txt
-@@ -76,9 +76,16 @@ endif()
- list(APPEND HLE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/rsx_shader_msl.cpp")
- # cellAtrac decodes with FFmpeg's ATRAC3plus decoder as extracted by PPSSPP
- # (LGPL-2.1, kept separate in third_party/at3_standalone -- see its README).
--file(GLOB AT3_SOURCES "third_party/at3_standalone/*.cpp")
--set_source_files_properties(${AT3_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")  # upstream code
--list(APPEND HLE_SOURCES ${AT3_SOURCES})
-+# PS3RECOMP_ATRAC_LGPL=OFF swaps the decoder for a stub that fails every open, which keeps the library and any
-+# binary linked from it free of LGPL code (third_party/at3_stub).
-+option(PS3RECOMP_ATRAC_LGPL "Link the LGPL-2.1 ATRAC3plus decoder (cellAtrac)" ON)
-+if(PS3RECOMP_ATRAC_LGPL)
-+    file(GLOB AT3_SOURCES "third_party/at3_standalone/*.cpp")
-+    set_source_files_properties(${AT3_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")  # upstream code
-+    list(APPEND HLE_SOURCES ${AT3_SOURCES})
-+else()
-+    list(APPEND HLE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/at3_stub/at3_stub.c")
-+endif()
+diff --git a/libs/video/rsx_present_thread.h b/libs/video/rsx_present_thread.h
+index d138a60e..c25f24b6 100644
+--- a/libs/video/rsx_present_thread.h
++++ b/libs/video/rsx_present_thread.h
+@@ -100,6 +100,17 @@ static inline void rsx_present_thread_unsupported(const char *backend, const cha
  
- # Runtime core (syscalls, PPU, SPU, memory)
- file(GLOB_RECURSE RUNTIME_SOURCES
+ #if defined(_WIN32)
+ 
++#include <windows.h>
++
++/* The Vulkan backend times its present halves with this on Windows too, where the thread itself is unsupported. */
++static inline uint64_t rsx_present_thread_now(void)
++{
++    LARGE_INTEGER f, c;
++    QueryPerformanceFrequency(&f);
++    QueryPerformanceCounter(&c);
++    return (uint64_t)((double)c.QuadPart * 1e9 / (double)f.QuadPart);
++}
++
+ typedef struct rsx_present_thread rsx_present_thread;
+ static inline rsx_present_thread *rsx_present_thread_create(const rsx_present_hooks *hooks, uint32_t depth)
+ { (void)hooks; (void)depth; rsx_present_thread_unsupported("windows", "no POSIX threads"); return NULL; }
 diff --git a/runtime/ppu/ppu_loader.cpp b/runtime/ppu/ppu_loader.cpp
-index 39987397..3537f37d 100644
+index 341b7105..ad34982d 100644
 --- a/runtime/ppu/ppu_loader.cpp
 +++ b/runtime/ppu/ppu_loader.cpp
-@@ -632,7 +632,12 @@ static uint32_t samp_stack_guest(HANDLE h, const CONTEXT* c)
-     const uintptr_t* sp = (const uintptr_t*)c->Rsp;
-     for (int i = 0; i < 512; i++) {          /* 4 KB of stack */
-         uintptr_t v;
-+#ifdef _MSC_VER
-         __try { v = sp[i]; } __except (1) { return 0; }
-+#else
-+        /* no SEH in GCC/MinGW: ReadProcessMemory fails on an unreadable address where a plain read would fault */
-+        if (!ReadProcessMemory(GetCurrentProcess(), sp + i, &v, sizeof v, NULL)) return 0;
-+#endif
-         uint32_t g = samp_lookup(v);
-         if (g) return g;
-     }
-@@ -788,7 +793,7 @@ static DWORD WINAPI samp_thread(LPVOID p)
-  * Writing the word leaves memory self-consistent: lwarx, the CAS and the
-  * polling reader all see the same thing, so the guest behaves as it would if
-  * whatever should have cleared the counter had done so. */
--extern "C" void ppu_resv_break(uint64_t ea);
-+static inline void ppu_resv_break(uint64_t ea);   /* defined below; GCC rejects extern followed by static */
- static DWORD WINAPI poke_thread(LPVOID p)
- {
-     const uint32_t ea  = (uint32_t)(uintptr_t)p;
-@@ -2109,6 +2114,9 @@ void flow_lookup_alloc(unsigned int p) {
+@@ -2260,6 +2260,9 @@ void flow_lookup_alloc(unsigned int p) {
  
  /* Cross-fragment trampoline pointer (matches the lifted header's TLS decl). */
  extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*) = nullptr;
@@ -73,10 +48,10 @@ index 39987397..3537f37d 100644
  /* Per-thread active guest context, for the crash handler to report the guest PC
   * (ctx->pc, updated by lifted code at block boundaries) of a host AV. */
 diff --git a/runtime/spu/spu_context.h b/runtime/spu/spu_context.h
-index d51b7578..715fcdc6 100644
+index 74730c1a..022235b5 100644
 --- a/runtime/spu/spu_context.h
 +++ b/runtime/spu/spu_context.h
-@@ -870,6 +870,17 @@ static inline int spu_channel_has_data(const spu_channel* ch)
+@@ -910,6 +910,17 @@ static inline int spu_channel_has_data(const spu_channel* ch)
   * function in the active image and runs it. Referenced by SPU_RET/SPU_DRAIN. */
  void spu_indirect_branch(spu_context* ctx);
  
@@ -94,7 +69,7 @@ index d51b7578..715fcdc6 100644
  /* Pending cross-function transfer target; NULL when none. Thread-local: each
   * spu_context is pinned to one host thread for its lifetime. */
  extern SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*);
-@@ -879,6 +890,7 @@ extern SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*);
+@@ -919,6 +930,7 @@ extern SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*);
   * trampoline hop, which is the one that actually precedes a bad branch. */
  extern SPU_THREAD_LOCAL uint32_t g_spu_pch[8];
  extern SPU_THREAD_LOCAL unsigned g_spu_pch_n;
@@ -103,7 +78,7 @@ index d51b7578..715fcdc6 100644
  /* Central per-transfer hooks (stubbed in spu_drain.c until their milestones). */
  void yz_lockstep_tick(spu_context* ctx);             /* round-robin token gate */
 diff --git a/runtime/spu/spu_drain.c b/runtime/spu/spu_drain.c
-index 49bc2b94..b041f62c 100644
+index 077a1b91..c4868198 100644
 --- a/runtime/spu/spu_drain.c
 +++ b/runtime/spu/spu_drain.c
 @@ -32,6 +32,11 @@ SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*) = 0;
@@ -119,10 +94,10 @@ index 49bc2b94..b041f62c 100644
  
  /* SPURS task-launch interception at a trampoline hop (milestone: SPURS kernel).
 diff --git a/runtime/spu/spu_interp.c b/runtime/spu/spu_interp.c
-index e9b8f613..6574b339 100644
+index 1d37e05d..79b644e1 100644
 --- a/runtime/spu/spu_interp.c
 +++ b/runtime/spu/spu_interp.c
-@@ -440,8 +440,13 @@ static void interp_stats_step(const spu_context* ctx)
+@@ -431,8 +431,13 @@ static void interp_stats_step(const spu_context* ctx)
  {
      interp_stats_bump(s_is_img, s_is_page, s_is_cnt, ctx->image_id, ctx->pc & ~0x3FFu);
      if ((++s_is_tot & 0xFFFF) != 0) return;
@@ -137,12 +112,12 @@ index e9b8f613..6574b339 100644
      if (now - s_is_t0 < (unsigned long long)s_is * 1000ull) return;
      fprintf(stderr, "[spu-interp] %.1fM steps/s over %lds\n", s_is_tot / 1e6 / (double)s_is, s_is);
 diff --git a/runtime/spu/spu_workload.c b/runtime/spu/spu_workload.c
-index 70e10fa1..aeed2d2a 100644
+index 20ebec92..428c8ca5 100644
 --- a/runtime/spu/spu_workload.c
 +++ b/runtime/spu/spu_workload.c
-@@ -1101,11 +1101,11 @@ int spu_workload_dispatch_job(const uint8_t* image, uint32_t image_size,
+@@ -1141,11 +1141,11 @@ int spu_workload_dispatch_job(const uint8_t* image, uint32_t image_size,
      static int s_prof = -1;
-     if (s_prof < 0) { const char* e = getenv("SPU_JOBPROF"); s_prof = e ? atoi(e) : 0; }
+     if (s_prof < 0) { const char* e = ps3_env_once("SPU_JOBPROF"); s_prof = e ? atoi(e) : 0; }
      struct timespec t0, t1;
 -    if (s_prof) timespec_get(&t0, TIME_UTC);
 +    if (s_prof) clock_gettime(CLOCK_REALTIME, &t0);
@@ -154,31 +129,11 @@ index 70e10fa1..aeed2d2a 100644
          double now = t1.tv_sec + t1.tv_nsec * 1e-9;
          unsigned k = (unsigned)image_id & 63;
          acc[k] += now - (t0.tv_sec + t0.tv_nsec * 1e-9); cnt[k]++;
-diff --git a/third_party/at3_stub/at3_stub.c b/third_party/at3_stub/at3_stub.c
-new file mode 100644
-index 00000000..9de4e969
---- /dev/null
-+++ b/third_party/at3_stub/at3_stub.c
-@@ -0,0 +1,14 @@
-+/* Stand-in for the ATRAC3plus decoder (third_party/at3_standalone, LGPL-2.1) in builds that must stay free of
-+ * LGPL code, e.g. a single statically linked binary under a permissive license (PS3RECOMP_ATRAC_LGPL=OFF).
-+ * at3p_open reports failure, so cellAtrac refuses to set up a track and the title sees an ATRAC error. */
-+#include "../at3_standalone/at3_bridge.h"
-+#include <stddef.h>
-+
-+void* at3p_open(int channels, int* block_align) { (void)channels; (void)block_align; return NULL; }
-+void  at3p_close(void* dec) { (void)dec; }
-+void  at3p_flush(void* dec) { (void)dec; }
-+int   at3p_decode(void* dec, float* left, float* right, int* samples, const uint8_t* frame, int frame_bytes)
-+{
-+    (void)dec; (void)left; (void)right; (void)samples; (void)frame; (void)frame_bytes;
-+    return -1;
-+}
 diff --git a/tools/ppu_lifter.py b/tools/ppu_lifter.py
-index a657ba61..8926c963 100644
+index 6a6d9d9a..157dedae 100644
 --- a/tools/ppu_lifter.py
 +++ b/tools/ppu_lifter.py
-@@ -589,8 +589,16 @@ extern "C" void ps3_indirect_call_to(ppu_context* ctx, uint32_t target);
+@@ -594,8 +594,16 @@ extern "C" void ps3_indirect_call_to(ppu_context* ctx, uint32_t target);
  extern "C" void ps3_hle_call(unsigned int nid, ppu_context* ctx);
  
  /* Trampoline function pointer for cross-fragment branches (TLS).

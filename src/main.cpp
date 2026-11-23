@@ -220,6 +220,8 @@ extern "C" int  rsx_d3d12_backend_pump_messages(void);
 extern "C" int  rsx_metal_backend_init(uint32_t w, uint32_t h, const char* title);
 extern "C" void rsx_metal_backend_present(void);
 extern "C" int  rsx_metal_backend_pump_messages(void);
+extern "C" void (*rsx_metal_app_icon_hook)(void);   /* patches/0009 */
+extern "C" void sc2hd_set_app_icon(void);           /* app_icon.m */
 #  define rsx_backend_init    rsx_metal_backend_init
 #  define rsx_backend_present rsx_metal_backend_present
 #  define rsx_backend_pump    rsx_metal_backend_pump_messages
@@ -560,6 +562,9 @@ int main(int argc, char** argv)
 {
     if (argc >= 2 && strcmp(argv[1], "install") == 0) return sc2hd::install_main(argc - 2, argv + 2);
     if (argc >= 2 && strcmp(argv[1], "selftest") == 0) return sc2hd::selftest_main();
+#ifdef __APPLE__
+    rsx_metal_app_icon_hook = sc2hd_set_app_icon;
+#endif
 
 #ifdef SC2HD_MONOLITH
     if (argc < 2) {
@@ -602,8 +607,8 @@ int main(int argc, char** argv)
     set_default_env("PS3RECOMP_LOADING_OVERLAY", "1");
 
 #ifdef PS3RECOMP_RSX_VULKAN
-    /* The Vulkan backend renders offscreen and shows the frame in an SDL window only on request, and draws with
-     * the game's own shaders only on request: both are what a player wants. */
+    /* The Vulkan backend renders offscreen and shows the frame in a window (SDL; Win32 on Windows) only on request,
+     * and draws with the game's own shaders only on request: both are what a player wants. */
     set_default_env("PS3RECOMP_VK_WINDOW", "1");
     set_default_env("PS3RECOMP_VK_GUEST_PROGRAMS", "1");
     /* A frame is hundreds of draws: one submission and one wait per draw (the toolkit's default) is what keeps

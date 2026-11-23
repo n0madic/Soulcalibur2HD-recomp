@@ -14,11 +14,13 @@ Resolve out of a surface held at sample resolution: a 1/k downscale on the GPU (
 - NV3089 passes whether the blit interpolates from a corner origin; anything else keeps the guest-memory copy.
 - RSX_ENGINE_GPU_RESOLVE=0 turns it off, as for the 1:1 resolve.
 
+---
+
 diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
-index 0b575f78..365ab548 100644
+index a902ddac..90911e0d 100644
 --- a/libs/video/cellGcmSys.c
 +++ b/libs/video/cellGcmSys.c
-@@ -1403,7 +1403,9 @@ static void nv3089_blit(void)
+@@ -1649,7 +1649,9 @@ static void nv3089_blit(void)
          if (rsx_draw_engine_resolve_read(sloc, s_nv3089.in_off + (v0 >> 4) * in_pitch + (u0 >> 4) * 4u, in_pitch,
                                           s_nv3089.ds_dx, s_nv3089.dt_dy, dloc,
                                           s_gcm2d.dst_offset + out_y * dst_pitch + out_x * 4u, dst_pitch,
@@ -30,10 +32,10 @@ index 0b575f78..365ab548 100644
      }
      if (bpp == 4) nv3089_engine_read(in_pitch, out_w, out_h);
 diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
-index 60d96fa7..71a5a9fa 100644
+index a430181d..f8bbb81f 100644
 --- a/libs/video/rsx_draw_engine.c
 +++ b/libs/video/rsx_draw_engine.c
-@@ -998,11 +998,22 @@ void rsx_draw_engine_guest_read(u32 location, u32 offset, u32 pitch, u32 w, u32
+@@ -1252,11 +1252,22 @@ void rsx_draw_engine_guest_read(u32 location, u32 offset, u32 pitch, u32 w, u32
   * the old store of every resolve for a title that does.
   */
  
@@ -58,7 +60,7 @@ index 60d96fa7..71a5a9fa 100644
  }
  
  static int eng_resolve_overlaps(const eng_resolve* r, u32 location, u32 offset, u32 bytes)
-@@ -1166,15 +1177,51 @@ static u32 eng_resolve_texture(const rsx_dsp_texture* t)
+@@ -1420,15 +1431,51 @@ static u32 eng_resolve_texture(const rsx_dsp_texture* t)
   * Writes the resolved rectangle straight into the destination in guest memory (32-bit pixels).
   * Returns 0 when the source is not such a surface (the caller falls back to the guest-memory
   * copy). */
@@ -113,10 +115,10 @@ index 60d96fa7..71a5a9fa 100644
      const eng_surface* s = &g.surfaces[slot];
      const u32 sx = gx / k, sy = gy / k;
 diff --git a/libs/video/rsx_draw_engine.h b/libs/video/rsx_draw_engine.h
-index de24927e..70e683ef 100644
+index c0a13ef2..6bba2462 100644
 --- a/libs/video/rsx_draw_engine.h
 +++ b/libs/video/rsx_draw_engine.h
-@@ -304,6 +304,15 @@ typedef struct rsx_draw_backend {
+@@ -330,6 +330,15 @@ typedef struct rsx_draw_backend {
       * surface) on the GPU with it rather than reading the picture back. */
      int  (*color_target_copy)(void* user, u32 dst, u32 dx, u32 dy, u32 src,
                                u32 sx, u32 sy, u32 w, u32 h);
@@ -132,7 +134,7 @@ index de24927e..70e683ef 100644
  } rsx_draw_backend;
  
  /* ---- the engine --------------------------------------------------------- */
-@@ -366,9 +375,10 @@ void rsx_draw_engine_note_flip(u32 buffer_id);
+@@ -392,9 +401,10 @@ void rsx_draw_engine_note_flip(u32 buffer_id);
   * out with the same pitch take part; anything else is left alone. */
  void rsx_draw_engine_guest_read(u32 location, u32 offset, u32 pitch, u32 w, u32 h);
  /* Scaled blit out of a supersampled colour surface, straight into guest memory; see the definition.
@@ -146,10 +148,10 @@ index de24927e..70e683ef 100644
  /* A 2D transfer is about to read or write guest bytes [offset, offset + bytes)
   * on the CPU: any resolve the engine kept on the GPU there is stored into guest
 diff --git a/libs/video/rsx_metal_backend.m b/libs/video/rsx_metal_backend.m
-index 0c8fa725..fc9484e5 100644
+index be0f2ea4..02768fec 100644
 --- a/libs/video/rsx_metal_backend.m
 +++ b/libs/video/rsx_metal_backend.m
-@@ -2590,7 +2590,7 @@ static void release_surfaces(void)
+@@ -2622,7 +2622,7 @@ static void release_surfaces(void)
  
  typedef enum {
      ENG_REC_DRAW, ENG_REC_CLEAR_COLOR, ENG_REC_CLEAR_DS, ENG_REC_DEPTH_RESOLVE,
@@ -158,7 +160,7 @@ index 0c8fa725..fc9484e5 100644
  } EngRecKind;
  
  typedef struct {
-@@ -2621,6 +2621,7 @@ static void release_surfaces(void)
+@@ -2653,6 +2653,7 @@ static void release_surfaces(void)
      /* Polygon offset in Metal's terms (setDepthBias:slopeScale:clamp:),
       * dynamic encoder state like the stencil reference. */
      float depth_bias, depth_slope;
@@ -166,7 +168,7 @@ index 0c8fa725..fc9484e5 100644
  } EngRecord;
  
  static EngRecord s_eng_rec[ENG_MAX_RECORDS];
-@@ -2649,6 +2650,7 @@ static void release_surfaces(void)
+@@ -2681,6 +2682,7 @@ static void release_surfaces(void)
  /* depth_as_color's passes: [0] A8R8G8B8 bytes into RGBA8, [1] DEPTH16 into R16. */
  static id<MTLRenderPipelineState> s_eng_depth_color_pso[2];
  static int                        s_eng_depth_color_failed;
@@ -174,7 +176,7 @@ index 0c8fa725..fc9484e5 100644
  static id<MTLSamplerState>        s_eng_point_sampler;
  static id<MTLSamplerState>        s_eng_linear_sampler;   /* FXAA's taps */
  /* Rectangle clears (eng_encode_clear_rect): a colour pipeline per target
-@@ -2840,6 +2842,18 @@ static void eng_post_options(void)
+@@ -2935,6 +2937,18 @@ static void eng_post_options(void)
  "    else           posM.y += pixelOffsetSubpix * lengthSign;\n"
  "    return float4(t.sample(s, posM).rgb, rgbyM.a);\n"
  "}\n"
@@ -193,7 +195,7 @@ index 0c8fa725..fc9484e5 100644
  "fragment float eng_depth_fs(BOut i [[stage_in]],\n"
  "                            depth2d<float> src [[texture(0)]],\n"
  "                            sampler s [[sampler(0)]]) {\n"
-@@ -3092,6 +3106,7 @@ static void eng_shutdown(void* user)
+@@ -3232,6 +3246,7 @@ static void eng_shutdown(void* user)
      s_eng_clear_pso_count = 0;
      for (u32 k = 0; k < 4; k++) s_eng_clear_ds[k] = nil;
  
@@ -201,7 +203,7 @@ index 0c8fa725..fc9484e5 100644
      s_eng_point_sampler = nil;
      s_eng_linear_sampler = nil;
      s_eng_fxaa_pso = nil;
-@@ -3261,6 +3276,44 @@ static u32 eng_color_snapshot(void* user, u32 surface)
+@@ -3413,6 +3428,44 @@ static u32 eng_color_snapshot(void* user, u32 surface)
      return copy;
  }
  
@@ -246,7 +248,7 @@ index 0c8fa725..fc9484e5 100644
  static u32 eng_depth_target_create(void* user, u32 w, u32 h)
  {
      (void)user;
-@@ -4029,6 +4082,32 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
+@@ -4208,6 +4261,32 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
              [e endEncoding];
              continue;
          }
@@ -279,7 +281,7 @@ index 0c8fa725..fc9484e5 100644
          if (s_eng_rec[i].kind == ENG_REC_DEPTH_RESOLVE) {
              const EngRecord* r = &s_eng_rec[i++];
              id<MTLTexture> src = eng_obj(r->depth);
-@@ -4074,6 +4153,7 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
+@@ -4253,6 +4332,7 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
                 s_eng_rec[i].kind != ENG_REC_DEPTH_RESOLVE &&
                 s_eng_rec[i].kind != ENG_REC_DEPTH_COLOR &&
                 s_eng_rec[i].kind != ENG_REC_COLOR_SNAPSHOT &&
@@ -287,7 +289,7 @@ index 0c8fa725..fc9484e5 100644
                 !eng_record_is_rect_clear(&s_eng_rec[i])) {
              const EngRecord* r = &s_eng_rec[i];
              if (r->kind == ENG_REC_CLEAR_COLOR) {
-@@ -4619,6 +4699,7 @@ static int eng_depth_readback(void* user, u32 depth, u32 x, u32 y, u32 w, u32 h,
+@@ -5226,6 +5306,7 @@ static int eng_depth_readback(void* user, u32 depth, u32 x, u32 y, u32 w, u32 h,
      .depth_readback       = eng_depth_readback,
      .color_snapshot       = eng_color_snapshot,
      .depth_as_color       = eng_depth_as_color,
@@ -296,10 +298,10 @@ index 0c8fa725..fc9484e5 100644
      .pipeline_release     = eng_pipeline_release,
      .bind_targets         = eng_bind_targets,
 diff --git a/libs/video/rsx_vulkan_backend.c b/libs/video/rsx_vulkan_backend.c
-index 22835e26..d03175b8 100644
+index b6ed09a4..b82e68f8 100644
 --- a/libs/video/rsx_vulkan_backend.c
 +++ b/libs/video/rsx_vulkan_backend.c
-@@ -2604,6 +2604,100 @@ static void vk_eng_readback(void* user, u32 surface, u32 x, u32 y, u32 w, u32 h,
+@@ -3305,6 +3305,100 @@ static void vk_eng_readback(void* user, u32 surface, u32 x, u32 y, u32 w, u32 h,
      }
  }
  
@@ -400,7 +402,7 @@ index 22835e26..d03175b8 100644
  /* ---- E3: textures ---------------------------------------------------------
   * The engine decodes every level to host rows (rsx_texture_decode) and hands
   * them over one upload each; the crossbar is a property of the view, so it
-@@ -3895,6 +3989,8 @@ static const rsx_draw_backend s_vk_engine_backend = {
+@@ -4672,6 +4766,8 @@ static const rsx_draw_backend s_vk_engine_backend = {
      /* Every draw and every upload submits and waits, so an upload runs after
       * each earlier draw that sampled the old bytes has completed. */
      .texture_upload_ordered = 1,

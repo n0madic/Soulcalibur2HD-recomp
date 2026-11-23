@@ -8,10 +8,10 @@ cellSaveData: SC2HD_UNLOCK sets flags of the game's save data in memory only.
 ---
 
 diff --git a/libs/system/cellSaveData.c b/libs/system/cellSaveData.c
-index ba3e1d4c..54b76fac 100644
+index d0a4a120..f1e257ab 100644
 --- a/libs/system/cellSaveData.c
 +++ b/libs/system/cellSaveData.c
-@@ -672,6 +672,50 @@ static u32 enumerate_save_files(const char* save_path,
+@@ -684,6 +684,50 @@ static u32 enumerate_save_files(const char* save_path,
      return count;
  }
  
@@ -62,7 +62,7 @@ index ba3e1d4c..54b76fac 100644
  /* Execute file callback: read/write/delete files in the save directory */
  static s32 process_file_op(const char* save_path, CellSaveDataFileSet* set)
  {
-@@ -717,12 +761,37 @@ static s32 process_file_op(const char* save_path, CellSaveDataFileSet* set)
+@@ -730,12 +774,37 @@ static s32 process_file_op(const char* save_path, CellSaveDataFileSet* set)
          size_t got = fread(set->fileBuf, 1, read_size, fp);
          int failed = ferror(fp);
          if (fclose(fp) != 0) failed = 1;
@@ -100,7 +100,7 @@ index ba3e1d4c..54b76fac 100644
          const char* mode;
          if (set->fileOperation == CELL_SAVEDATA_FILEOP_WRITE && set->fileOffset == 0) {
              mode = "wb";
-@@ -735,6 +804,7 @@ static s32 process_file_op(const char* save_path, CellSaveDataFileSet* set)
+@@ -748,6 +817,7 @@ static s32 process_file_op(const char* save_path, CellSaveDataFileSet* set)
          }
          if (!fp) {
              printf("[cellSaveData] file write: cannot open '%s'\n", file_path);
@@ -108,7 +108,7 @@ index ba3e1d4c..54b76fac 100644
              return CELL_SAVEDATA_ERROR_ACCESS_ERROR;
          }
          if (set->fileOffset > 0) {
-@@ -744,9 +814,8 @@ static s32 process_file_op(const char* save_path, CellSaveDataFileSet* set)
+@@ -757,9 +827,8 @@ static s32 process_file_op(const char* save_path, CellSaveDataFileSet* set)
              fseeko(fp, (off_t)set->fileOffset, SEEK_SET);
  #endif
          }

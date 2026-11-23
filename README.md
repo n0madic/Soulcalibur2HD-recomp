@@ -114,7 +114,7 @@ derived from the game.
   fight runs at about 10 frames a second there (in WSL2, Ubuntu's Mesa has no Vulkan driver for the GPU, so llvmpipe is what runs). There
   is no FXAA, no anisotropic filtering and the window is a fixed 1280x720. With no `DISPLAY` or `WAYLAND_DISPLAY` (or with
   `SC2HD_HEADLESS=1`), and when there is no Vulkan device, the host runs on the toolkit's null backend instead, with no window.
-- Windows: the game is drawn through the Vulkan backend in an SDL window (D3D12 is only the fallback for a machine with no
+- Windows: the game is drawn through the Vulkan backend in a Win32 window (D3D12 is only the fallback for a machine with no
   Vulkan driver, `SC2HD_D3D12=1`; it draws nothing after the intro). Menus and movies run at 60 frames a second, and so does a
   fight on an integrated GPU (Intel Arc 140V) once its stage has loaded (the first seconds, while its shaders are built, are
   slower); `SC2HD_FPS=1` prints the rate. The intro movie now plays in full
